@@ -1,12 +1,13 @@
 import { Image, StyleSheet, Text, View } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
+import BrandBackdrop from "../components/BrandBackdrop";
 import { colors, fonts } from "../theme";
 
 const mascot = require("../assets/mascot-splash.png");
 
 export default function SplashScreen() {
   return (
-    <View style={styles.screen}>
+    <BrandBackdrop>
       <SafeAreaView style={styles.stage} edges={["top", "bottom"]}>
         <View style={styles.mark}>
           <Image
@@ -19,15 +20,11 @@ export default function SplashScreen() {
           <Text style={styles.wordmark}>lumoStep</Text>
         </View>
       </SafeAreaView>
-    </View>
+    </BrandBackdrop>
   );
 }
 
 const styles = StyleSheet.create({
-  screen: {
-    flex: 1,
-    backgroundColor: colors.surfaceBase,
-  },
   stage: {
     flex: 1,
   },

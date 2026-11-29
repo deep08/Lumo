@@ -114,8 +114,13 @@ export default function ConversationScreen({
           { paddingTop: threadTopPad },
           composerHeight > 0 ? { paddingBottom: composerHeight } : null,
         ]}
+        keyboardDismissMode={Platform.OS === "ios" ? "interactive" : "on-drag"}
         keyboardShouldPersistTaps="handled"
+        alwaysBounceVertical
+        bounces
+        overScrollMode="always"
       >
+        <View collapsable={false} style={styles.threadFill}>
         {messages.map((message) => {
           if (message.role === "user") {
             return (
@@ -188,6 +193,7 @@ export default function ConversationScreen({
             </View>
           );
         })}
+        </View>
       </ScrollView>
       <View
         pointerEvents="box-none"
@@ -287,10 +293,13 @@ const styles = StyleSheet.create({
   },
   threadContent: {
     flexGrow: 1,
-    justifyContent: "flex-end",
-    gap: space[20],
     paddingHorizontal: space[16],
     paddingVertical: space[12],
+  },
+  threadFill: {
+    flexGrow: 1,
+    justifyContent: "flex-end",
+    gap: space[20],
   },
   turnUser: {
     width: "100%",
@@ -335,7 +344,7 @@ const styles = StyleSheet.create({
     width: "100%",
   },
   aiText: {
-    maxWidth: 307,
+    alignSelf: "stretch",
     color: colors.contentPrimary,
     fontSize: 16,
     lineHeight: 24,

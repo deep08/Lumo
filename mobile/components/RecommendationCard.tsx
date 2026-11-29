@@ -149,8 +149,8 @@ export default function RecommendationCard({
 
 const styles = StyleSheet.create({
   card: {
-    width: 304,
-    maxWidth: "100%",
+    alignSelf: "stretch",
+    width: "100%",
     paddingVertical: space[12],
     gap: space[12],
     borderWidth: 1,

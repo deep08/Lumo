@@ -1,16 +1,25 @@
 import { useEffect, useRef, useState } from "react";
-import { KeyboardAvoidingView, Platform, StyleSheet, View } from "react-native";
+import { KeyboardAvoidingView, Platform, Pressable, StyleSheet, Text, View } from "react-native";
 import { useFonts } from "expo-font";
 import { StatusBar } from "expo-status-bar";
-import { SafeAreaProvider } from "react-native-safe-area-context";
+import { SafeAreaProvider, useSafeAreaInsets } from "react-native-safe-area-context";
+import BrandBackdrop from "./components/BrandBackdrop";
 import { ERROR_TEXT, requestReply } from "./conversation/api";
 import ConversationScreen from "./screens/ConversationScreen";
+import FirstWelcomeScreen from "./screens/FirstWelcomeScreen";
 import SplashScreen from "./screens/SplashScreen";
 import WelcomeScreen from "./screens/WelcomeScreen";
-import { colors, fonts } from "./theme";
-import { ChatMessage, ConversationState, EntryMode, JourneyTitle, MAX_CHAT_IMAGES } from "./types";
+import { colors, fonts, radius } from "./theme";
+import { ChatMessage, ConversationState, EntryMode, MAX_CHAT_IMAGES } from "./types";
+import { clearWelcomeComplete, readWelcomeComplete, writeWelcomeComplete } from "./welcomeCompletion";
 
 const SPLASH_MS = 1600;
+
+type AppView = "splash" | "firstWelcome" | "welcome" | "conversation";
+
+function screenAfterSplash(welcomeComplete: boolean): AppView {
+  return welcomeComplete ? "welcome" : "firstWelcome";
+}
 
 let sequence = 0;
 
@@ -87,7 +96,14 @@ export default function App() {
   const [fontsLoaded, fontError] = useFonts({
     [fonts.wordmark]: require("./assets/fonts/Lora-Bold.ttf"),
   });
-  const [view, setView] = useState<"splash" | "welcome" | "conversation">("splash");
+  useFonts({
+    [fonts.loraSemiBold]: require("./assets/fonts/Lora-SemiBold.ttf"),
+    [fonts.nunito]: require("./assets/fonts/NunitoSans-Regular.ttf"),
+    [fonts.nunitoMedium]: require("./assets/fonts/NunitoSans-Medium.ttf"),
+  });
+  const [view, setView] = useState<AppView>("splash");
+  const [welcomeComplete, setWelcomeComplete] = useState<boolean | null>(null);
+  const finishingWelcome = useRef(false);
   const [conversation, setConversation] = useState<ConversationState>({
     phase: "ready",
     entry: null,
@@ -105,19 +121,55 @@ export default function App() {
   }
 
   useEffect(() => {
-    const fallback = setTimeout(() => {
-      setView((current) => (current === "splash" ? "welcome" : current));
-    }, 4000);
-    return () => clearTimeout(fallback);
+    let active = true;
+    readWelcomeComplete().then((complete) => {
+      if (active) setWelcomeComplete(complete);
+    });
+    return () => {
+      active = false;
+    };
   }, []);
 
   useEffect(() => {
-    if (!fontsLoaded && !fontError) return;
+    if (welcomeComplete === null) return undefined;
+    const destination = screenAfterSplash(welcomeComplete);
+    const fallback = setTimeout(() => {
+      setView((current) => (current === "splash" ? destination : current));
+    }, 4000);
+    return () => clearTimeout(fallback);
+  }, [welcomeComplete]);
+
+  useEffect(() => {
+    if (welcomeComplete === null) return undefined;
+    if (!fontsLoaded && !fontError) return undefined;
+    const destination = screenAfterSplash(welcomeComplete);
     const timer = setTimeout(() => {
-      setView((current) => (current === "splash" ? "welcome" : current));
+      setView((current) => (current === "splash" ? destination : current));
     }, SPLASH_MS);
     return () => clearTimeout(timer);
-  }, [fontsLoaded, fontError]);
+  }, [fontsLoaded, fontError, welcomeComplete]);
+
+  function finishFirstWelcome() {
+    if (finishingWelcome.current) return;
+    finishingWelcome.current = true;
+    writeWelcomeComplete()
+      .then(() => setWelcomeComplete(true))
+      .catch(() => undefined)
+      .finally(() => {
+        finishingWelcome.current = false;
+        setView((current) => (current === "firstWelcome" ? "welcome" : current));
+      });
+  }
+
+  function previewFirstWelcome() {
+    if (!__DEV__) return;
+    clearWelcomeComplete()
+      .catch(() => undefined)
+      .finally(() => {
+        setWelcomeComplete(false);
+        setView("firstWelcome");
+      });
+  }
 
   function ask(entry: EntryMode, messages: ChatMessage[]) {
     const requestId = requestRef.current + 1;
@@ -145,13 +197,6 @@ export default function App() {
           messages: [...messages, assistantMessage(ERROR_TEXT)],
         });
       });
-  }
-
-  function openJourney(title: JourneyTitle) {
-    setView("conversation");
-    const current = conversationRef.current;
-    if (current.entry === title && spokenMessages(current.messages).length > 0) return;
-    ask(title, [userMessage(title)]);
   }
 
   function sendMessage(text: string, imageUris: string[] = []) {
@@ -188,20 +233,27 @@ export default function App() {
 
   return (
     <SafeAreaProvider>
-      <View style={styles.screen}>
+      <View style={[styles.screen, view === "welcome" && styles.welcomeRoot]}>
+        {view === "welcome" ? (
+          <View pointerEvents="none" style={styles.welcomeBackdrop}>
+            <BrandBackdrop pinned />
+          </View>
+        ) : null}
         <StatusBar style="dark" hidden={false} verticalBarBehaviorIOS="disabled" />
         <KeyboardAvoidingView
-          style={styles.screen}
+          style={[styles.screen, view === "welcome" && styles.welcomeKeyboard]}
           behavior={Platform.OS === "ios" ? "padding" : undefined}
+          enabled={view !== "welcome"}
         >
           {view === "splash" ? (
             fontsLoaded || fontError ? <SplashScreen /> : <View style={styles.screen} />
+          ) : view === "firstWelcome" ? (
+            <FirstWelcomeScreen onGetStarted={finishFirstWelcome} />
           ) : view === "welcome" ? (
             <WelcomeScreen
               draft={draft}
               onDraftChange={setDraft}
               onSend={sendMessage}
-              onChoose={openJourney}
             />
           ) : (
             <ConversationScreen
@@ -217,8 +269,25 @@ export default function App() {
             />
           )}
         </KeyboardAvoidingView>
+        {__DEV__ && (view === "welcome" || view === "conversation") ? (
+          <DevWelcomePreview onPress={previewFirstWelcome} />
+        ) : null}
       </View>
     </SafeAreaProvider>
+  );
+}
+
+function DevWelcomePreview({ onPress }: { onPress: () => void }) {
+  const insets = useSafeAreaInsets();
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel="Show Get started"
+      onPress={onPress}
+      style={[styles.devPreview, { top: insets.top + 8 }]}
+    >
+      <Text style={styles.devPreviewLabel}>Show Get started</Text>
+    </Pressable>
   );
 }
 
@@ -226,5 +295,33 @@ const styles = StyleSheet.create({
   screen: {
     flex: 1,
     backgroundColor: colors.surfaceBase,
+  },
+  welcomeRoot: {
+    backgroundColor: "transparent",
+  },
+  welcomeBackdrop: {
+    position: "absolute",
+    top: 0,
+    right: 0,
+    bottom: 0,
+    left: 0,
+  },
+  welcomeKeyboard: {
+    backgroundColor: "transparent",
+  },
+  devPreview: {
+    position: "absolute",
+    right: 12,
+    zIndex: 20,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    borderRadius: radius.pill,
+    backgroundColor: colors.buttonPrimary,
+  },
+  devPreviewLabel: {
+    color: colors.buttonText,
+    fontSize: 13,
+    fontWeight: "600",
+    lineHeight: 16,
   },
 });

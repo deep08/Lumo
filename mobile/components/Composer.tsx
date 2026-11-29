@@ -39,7 +39,9 @@ type ComposerProps = {
   value: string;
   onChange: (value: string) => void;
   onSubmit: (value: string, imageUris?: string[]) => void;
+  placeholder?: string;
   tray?: boolean;
+  reserveBottomSafeArea?: boolean;
   onLayout?: (event: LayoutChangeEvent) => void;
 };
 
@@ -83,7 +85,9 @@ export default function Composer({
   value,
   onChange,
   onSubmit,
+  placeholder = "Tell Lumo about your meal…",
   tray = false,
+  reserveBottomSafeArea = true,
   onLayout,
 }: ComposerProps) {
   const insets = useSafeAreaInsets();
@@ -100,7 +104,7 @@ export default function Composer({
   const hasImages = imageUris.length > 0;
   const canSend = value.trim().length > 0 || hasImages;
   const stacked = expanded || hasImages;
-  const bottomInset = keyboardVisible ? 0 : insets.bottom;
+  const bottomInset = reserveBottomSafeArea && !keyboardVisible ? insets.bottom : 0;
 
   useEffect(() => {
     const show = Keyboard.addListener(
@@ -348,9 +352,9 @@ export default function Composer({
         onFocus={handleInputFocus}
         onSubmitEditing={handleSubmit}
         onContentSizeChange={handleContentSizeChange}
-        placeholder="Tell Lumo about your meal…"
+        placeholder={placeholder}
         placeholderTextColor={colors.contentTertiary}
-        accessibilityLabel="Tell Lumo about your meal"
+        accessibilityLabel={placeholder}
         selectionColor={colors.contentOnBrand}
         returnKeyType="send"
         submitBehavior="blurAndSubmit"

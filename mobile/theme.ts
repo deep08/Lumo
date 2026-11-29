@@ -18,7 +18,7 @@ export const colors = {
   buttonPressed: "#d9770c",
   buttonDisabled: "#fbf4f1",
   buttonText: "#ffffff",
-  userBubble: "#fbf2e0",
+  userBubble: "#efeeec",
   composerTray: "#fcfafa",
   composerGlass: "rgba(255, 255, 255, 0.8)",
   glassFill: "rgba(255, 255, 255, 0.6)",
@@ -53,4 +53,33 @@ export const fonts = {
   heading: "Georgia",
   wordmark: "Lora-Bold",
   body: "System",
+  loraSemiBold: "Lora-SemiBold",
+  nunito: "NunitoSans-Regular",
+  nunitoMedium: "NunitoSans-Medium",
 } as const;
+
+const brandBackdropStops = [
+  { color: "#FFFFFF", opacity: 1, position: 0 },
+  { color: "#F2EFED", opacity: 1, position: 0.589247465133667 },
+  { color: "#F7DECA", opacity: 1, position: 1 },
+] as const;
+
+function brandBackdropColor(color: string, opacity: number) {
+  if (opacity === 1) return color;
+  const value = color.slice(1);
+  const red = Number.parseInt(value.slice(0, 2), 16);
+  const green = Number.parseInt(value.slice(2, 4), 16);
+  const blue = Number.parseInt(value.slice(4, 6), 16);
+  return `rgba(${red}, ${green}, ${blue}, ${opacity})`;
+}
+
+/** Shared splash, welcome, and start backdrop. Linear, top to bottom. */
+export const brandBackdrop = {
+  type: "linear" as const,
+  direction: "to bottom" as const,
+  opacity: 1,
+  stops: brandBackdropStops,
+  image: `linear-gradient(to bottom, ${brandBackdropStops
+    .map((stop) => `${brandBackdropColor(stop.color, stop.opacity)} ${stop.position * 100}%`)
+    .join(", ")})`,
+};
