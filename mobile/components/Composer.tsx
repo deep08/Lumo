@@ -85,7 +85,7 @@ export default function Composer({
   value,
   onChange,
   onSubmit,
-  placeholder = "Tell Lumo about your meal…",
+  placeholder = "Ask Lumo",
   tray = false,
   reserveBottomSafeArea = true,
   onLayout,

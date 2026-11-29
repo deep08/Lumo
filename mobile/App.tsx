@@ -112,7 +112,19 @@ export default function App() {
   const [draft, setDraft] = useState("");
   const conversationRef = useRef(conversation);
   const requestRef = useRef(0);
+  const submittingRef = useRef(false);
   conversationRef.current = conversation;
+
+  function beginSubmit() {
+    if (submittingRef.current || conversationRef.current.phase === "loading") return false;
+    submittingRef.current = true;
+    return true;
+  }
+
+  function finishSubmit(requestId: number) {
+    if (requestRef.current !== requestId) return;
+    submittingRef.current = false;
+  }
 
   function commitConversation(next: ConversationState) {
     assertUniqueMessageIds(next.messages);
@@ -174,6 +186,7 @@ export default function App() {
   function ask(entry: EntryMode, messages: ChatMessage[]) {
     const requestId = requestRef.current + 1;
     requestRef.current = requestId;
+    submittingRef.current = true;
     const loading: ConversationState = {
       phase: "loading",
       entry,
@@ -196,6 +209,9 @@ export default function App() {
           entry,
           messages: [...messages, assistantMessage(ERROR_TEXT)],
         });
+      })
+      .finally(() => {
+        finishSubmit(requestId);
       });
   }
 
@@ -203,7 +219,8 @@ export default function App() {
     const trimmed = text.trim();
     const images = imageUris.filter(Boolean).slice(0, MAX_CHAT_IMAGES);
     const current = conversationRef.current;
-    if ((!trimmed && !images.length) || current.phase === "loading") return;
+    if (!trimmed && !images.length) return;
+    if (!beginSubmit()) return;
     setDraft("");
     setView("conversation");
     const nextUser = userMessage(trimmed, images);
@@ -214,16 +231,17 @@ export default function App() {
 
   function chooseChip(label: string) {
     const current = conversationRef.current;
-    if (current.phase === "loading") return;
+    if (!label.trim()) return;
+    if (!beginSubmit()) return;
     const messages = withChipSelected(spokenMessages(current.messages), label);
     ask(current.entry, [...messages, userMessage(label)]);
   }
 
   function changeMeal() {
     const current = conversationRef.current;
-    if (current.phase === "loading") return;
     const messages = spokenMessages(current.messages);
     if (!messages.some((message) => message.meal)) return;
+    if (!beginSubmit()) return;
     ask(current.entry, [...messages, userMessage("Change meal")]);
   }
 

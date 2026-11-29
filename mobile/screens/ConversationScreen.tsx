@@ -45,13 +45,24 @@ function HeaderGlass() {
 function visibleChips(message: ChatMessage) {
   return (message.chips ?? []).filter((label) => {
     const value = label.trim();
+    if (!value) return false;
     if (message.meal && CHANGE_MEAL_CHIP.test(value)) return false;
     if (COMPLETE_MEAL_CHIP.test(value) && message.meal?.type === "complete_meal") return false;
-    if (COMPLETE_MEAL_CHIP.test(value) && COMPLETE_MEAL_CHIP.test(message.chipSelected ?? "")) {
-      return false;
-    }
     return true;
   });
+}
+
+function latestUnansweredChipId(messages: ChatMessage[]) {
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    const message = messages[index];
+    if (message.role === "status") continue;
+    if (message.role === "user") return undefined;
+    if (message.role !== "assistant") continue;
+    if (message.chipSelected) return undefined;
+    if (visibleChips(message).length) return message.id;
+    return undefined;
+  }
+  return undefined;
 }
 
 type ConversationScreenProps = {
@@ -82,7 +93,7 @@ export default function ConversationScreen({
   const [viewerUri, setViewerUri] = useState<string | null>(null);
   const [headerHeight, setHeaderHeight] = useState(0);
   const [composerHeight, setComposerHeight] = useState(0);
-  const latestChipId = [...messages].reverse().find((message) => message.chips)?.id;
+  const unansweredChipId = latestUnansweredChipId(messages);
   const threadTopPad = headerHeight > 0 ? headerHeight : insets.top + HEADER_ROW_HEIGHT;
 
   useEffect(() => {
@@ -159,29 +170,10 @@ export default function ConversationScreen({
               </View>
             );
           }
-          const chips = visibleChips(message);
-          const chipsLocked =
-            phase === "loading" || Boolean(message.chipSelected) || message.id !== latestChipId;
+          const chips = message.id === unansweredChipId ? visibleChips(message) : [];
           return (
             <View key={message.id} style={styles.aiTurn}>
               <Text style={styles.aiText}>{message.text}</Text>
-              {chips.length ? (
-                <View style={styles.chips}>
-                  {chips.map((label) => (
-                    <Pressable
-                      key={label}
-                      disabled={chipsLocked}
-                      onPress={() => onChip(label)}
-                      style={[
-                        styles.chip,
-                        message.chipSelected === label && styles.chipSelected,
-                      ]}
-                    >
-                      <Text style={styles.chipLabel}>{label}</Text>
-                    </Pressable>
-                  ))}
-                </View>
-              ) : null}
               {message.meal ? (
                 <RecommendationCard
                   meal={message.meal}
@@ -189,6 +181,20 @@ export default function ConversationScreen({
                   onToggleRecipe={() => onToggleRecipe(message.id)}
                   onChangeMeal={onChangeMeal}
                 />
+              ) : null}
+              {chips.length ? (
+                <View style={styles.chips}>
+                  {chips.map((label) => (
+                    <Pressable
+                      key={label}
+                      disabled={phase === "loading"}
+                      onPress={() => onChip(label)}
+                      style={styles.chip}
+                    >
+                      <Text style={styles.chipLabel}>{label}</Text>
+                    </Pressable>
+                  ))}
+                </View>
               ) : null}
             </View>
           );
