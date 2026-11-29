@@ -1,7 +1,8 @@
 import { NativeModules } from "react-native";
 import { ChatMessage, EntryMode, MAX_CHAT_IMAGES, MealCard, MealRecipe, messageImageUris } from "../types";
+import { getDeviceToken } from "./deviceToken";
+import { isDevRuntime, resolveApiBaseUrl } from "./apiUrl";
 
-const API_PORT = 5001;
 const ERROR_TEXT = "I couldn’t reach Lumo just now. Send that again.";
 
 type SourceCodeModule = {
@@ -31,14 +32,20 @@ function metroHostname(): string | null {
 }
 
 export function apiBaseUrl(): string {
-  const fromEnv = process.env.EXPO_PUBLIC_API_URL?.replace(/\/$/, "");
-  if (fromEnv) return fromEnv;
-  const host = metroHostname();
-  if (host) return `http://${host}:${API_PORT}`;
-  return `http://127.0.0.1:${API_PORT}`;
+  return resolveApiBaseUrl({
+    envUrl: process.env.EXPO_PUBLIC_API_URL,
+    metroHost: metroHostname(),
+    isDev: isDevRuntime(),
+  });
 }
 
 export { ERROR_TEXT };
+
+function diagnose(stage: string, error: unknown) {
+  if (typeof __DEV__ === "undefined" || !__DEV__) return;
+  const message = error instanceof Error ? error.message : "unknown error";
+  console.warn(`[lumo] ${stage} failed: ${message}`);
+}
 
 const VISION_MEDIA_TYPES = new Set(["image/jpeg", "image/png", "image/gif", "image/webp"]);
 const MAX_LOCAL_IMAGE_BYTES = 8 * 1024 * 1024;
@@ -171,14 +178,26 @@ export async function requestReply({
     }
     payload.push(item);
   }
-  const response = await fetch(`${apiBaseUrl()}/api/chat`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      entry,
-      messages: payload,
-    }),
-  });
+  const deviceToken = await getDeviceToken();
+
+  let response: Response;
+  try {
+    response = await fetch(`${apiBaseUrl()}/api/chat`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${deviceToken}`,
+      },
+      body: JSON.stringify({
+        entry,
+        messages: payload,
+      }),
+    });
+  } catch (error) {
+    diagnose("API request", error);
+    throw error;
+  }
+
   const data = (await response.json().catch(() => null)) as {
     text?: unknown;
     chips?: unknown;
@@ -191,6 +210,7 @@ export async function requestReply({
     } | null;
   } | null;
   if (!response.ok || !data || typeof data.text !== "string" || !data.text.trim()) {
+    diagnose("API request", new Error(`HTTP ${response.status}`));
     throw new Error("chat failed");
   }
   const chips = Array.isArray(data.chips)

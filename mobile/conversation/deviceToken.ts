@@ -1,0 +1,62 @@
+import * as Crypto from "expo-crypto";
+import * as SecureStore from "expo-secure-store";
+
+export const DEVICE_TOKEN_KEY = "lumo.deviceToken";
+export const DEVICE_TOKEN_PATTERN = /^[0-9a-f]{64}$/;
+
+export type DeviceTokenStore = {
+  getItem: (key: string) => Promise<string | null>;
+  setItem: (key: string, value: string) => Promise<void>;
+};
+
+export function isDeviceToken(value: string): boolean {
+  return DEVICE_TOKEN_PATTERN.test(value);
+}
+
+function diagnose(stage: string, error: unknown) {
+  if (typeof __DEV__ === "undefined" || !__DEV__) return;
+  const message = error instanceof Error ? error.message : "unknown error";
+  console.warn(`[lumo] ${stage} failed: ${message}`);
+}
+
+function bytesToHex(bytes: Uint8Array): string {
+  return Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+
+export async function generateDeviceToken(): Promise<string> {
+  const bytes = await Crypto.getRandomBytesAsync(32);
+  if (!(bytes instanceof Uint8Array) || bytes.byteLength !== 32) {
+    throw new Error("secure random is unavailable");
+  }
+  return bytesToHex(bytes);
+}
+
+async function nativeStore(): Promise<DeviceTokenStore> {
+  try {
+    const available = await SecureStore.isAvailableAsync();
+    if (!available) {
+      throw new Error("secure storage is unavailable");
+    }
+    return {
+      getItem: (key) => SecureStore.getItemAsync(key),
+      setItem: (key, value) => SecureStore.setItemAsync(key, value),
+    };
+  } catch (error) {
+    diagnose("SecureStore initialization", error);
+    throw error;
+  }
+}
+
+export async function getDeviceToken(store?: DeviceTokenStore): Promise<string> {
+  const storage = store ?? (await nativeStore());
+  try {
+    const existing = await storage.getItem(DEVICE_TOKEN_KEY);
+    if (existing && isDeviceToken(existing)) return existing;
+    const token = await generateDeviceToken();
+    await storage.setItem(DEVICE_TOKEN_KEY, token);
+    return token;
+  } catch (error) {
+    diagnose("device token generation", error);
+    throw error;
+  }
+}

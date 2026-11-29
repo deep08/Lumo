@@ -17,7 +17,8 @@
           "photosPermission": "Allow Lumo to choose meal photos from your library."
         }
       ],
-      "expo-font"
+      "expo-font",
+      "expo-secure-store"
     ],
     "ios": {
       "supportsTablet": true,
