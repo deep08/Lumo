@@ -639,12 +639,47 @@ form {
 .loader {
   display: flex;
   align-items: center;
+  gap: 4px;
 }
 
-.loader img {
+.loader-dot {
   display: block;
-  width: 10px;
-  height: 10px;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: radial-gradient(circle at 30% 25%, #ffdf9e 0%, #f6a34e 48%, #ed6c00 100%);
+  opacity: 0.55;
+  transform: scale(0.8);
+  animation: loader-pulse 1200ms ease-in-out infinite;
+}
+
+.loader-dot:nth-child(2) {
+  animation-delay: 150ms;
+}
+
+.loader-dot:nth-child(3) {
+  animation-delay: 300ms;
+}
+
+@keyframes loader-pulse {
+  0%,
+  100% {
+    opacity: 0.55;
+    transform: scale(0.8);
+  }
+
+  50% {
+    opacity: 1;
+    transform: scale(1.15);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .loader-dot {
+    animation: none;
+    opacity: 1;
+    transform: none;
+  }
 }
 
 .chips {
