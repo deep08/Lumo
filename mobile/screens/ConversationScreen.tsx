@@ -228,6 +228,7 @@ export default function ConversationScreen({
           onChange={onDraftChange}
           onSubmit={onSend}
           onLayout={handleComposerLayout}
+          placeholder="Ask Lumo"
         />
       </View>
       <ImageViewer uri={viewerUri} onClose={() => setViewerUri(null)} />
