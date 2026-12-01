@@ -34,6 +34,11 @@ def load_local_env(path=None):
 
 load_local_env()
 
+CLAUDE_MODEL = "claude-sonnet-5-5"
+CLAUDE_OUTPUT_CONFIG = {"effort": "low"}
+SYSTEM_CACHE_CONTROL = {"type": "ephemeral"}
+LAST_CLAUDE_USAGE = {}
+
 app = Flask(__name__)
 conversations = {}
 processed_messages = set()
@@ -1665,10 +1670,11 @@ def process_and_reply(user_message, user_number):
         recent_history = conversations[user_number][-12:]
 
         response = client.messages.create(
-            model="claude-sonnet-4-5",
+            model=CLAUDE_MODEL,
             max_tokens=1000,
             system=system,
-            messages=recent_history
+            messages=recent_history,
+            extra_body={"output_config": CLAUDE_OUTPUT_CONFIG},
         )
 
         ai_reply = response.content[0].text
@@ -1800,6 +1806,12 @@ def web_behavior_text():
         return handle.read().strip()
 
 
+def web_nutrition_text():
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "lumo-nutrition.md")
+    with open(path, encoding="utf-8") as handle:
+        return handle.read().strip()
+
+
 def normalize_chat_messages(raw_messages):
     if not isinstance(raw_messages, list):
         return []
@@ -1893,6 +1905,207 @@ def latest_user_text(messages):
     return ""
 
 
+COMPLETE_MEAL_INTENT_RE = re.compile(
+    r"\bmake it a complete meal\b|"
+    r"\bcomplete meal\b|"
+    r"\bbalanced meal\b|"
+    r"\bfull meal\b|"
+    r"\bmore complete\b|"
+    r"\bmake this meal more complete\b",
+    re.I,
+)
+HAVE_INGREDIENTS_RE = re.compile(
+    r"\b(?:i have|i've got|we have|available(?: ingredients)?(?: are|:)|ingredients(?: are|:))\s+(.+)",
+    re.I,
+)
+ONLY_NAMED_RE = re.compile(
+    r"\b(?:cook |use )?only (?:with )?(?:these|the(?:se)? ingredients|what (?:i|we) (?:have|named))\b",
+    re.I,
+)
+DO_NOT_USE_RE = re.compile(r"\b(?:do not|don't) use\s+(.+?)(?:\.|$)", re.I)
+UNKNOWN = "unknown"
+COOK_L1_RUNTIME = (
+    "For Cook with my ingredients, the named foods are options, not a checklist. "
+    "Recommend one familiar Indian home-style dish immediately from a subset. "
+    "Combine foods only when a familiar recipe already uses them together. "
+    "Do not invent combinations such as paneer with tori. Oil, salt, and basic spices only.\n"
+)
+
+
+def is_complete_meal_intent(text):
+    return bool(COMPLETE_MEAL_INTENT_RE.search(text or ""))
+
+
+def _message_text(message):
+    content = message.get("content")
+    if isinstance(content, dict):
+        return json.dumps(content, ensure_ascii=False)
+    return content_plain(message)
+
+
+def _parse_json_object(raw):
+    if isinstance(raw, dict):
+        return raw
+    text = raw if isinstance(raw, str) else ""
+    text = text.strip()
+    if not text:
+        return None
+    try:
+        data = json.loads(text)
+        return data if isinstance(data, dict) else None
+    except json.JSONDecodeError:
+        start = text.find("{")
+        end = text.rfind("}")
+        if start == -1 or end <= start:
+            return None
+        try:
+            data = json.loads(text[start : end + 1])
+            return data if isinstance(data, dict) else None
+        except json.JSONDecodeError:
+            return None
+
+
+def extract_level1_dish(messages):
+    latest_user_seen = False
+    for message in reversed(messages or []):
+        role = message.get("role")
+        if role == "user" and not latest_user_seen:
+            latest_user_seen = True
+            continue
+        if role != "assistant":
+            continue
+        payload = _parse_json_object(message.get("content"))
+        if not payload:
+            continue
+        card = payload.get("meal_card")
+        if not isinstance(card, dict):
+            continue
+        if card.get("type") != "improvement":
+            continue
+        title = (card.get("title") or "").strip()
+        if title:
+            return title
+    return UNKNOWN
+
+
+def _split_food_list(phrase):
+    cleaned = re.split(
+        r"\b(?:cook only|do not|don't|nothing else|only these|or anything else)\b",
+        phrase or "",
+        1,
+        flags=re.I,
+    )[0]
+    cleaned = cleaned.replace(" and ", ",").replace(" & ", ",")
+    items = []
+    for part in cleaned.split(","):
+        item = re.sub(r"^(?:some|the|a|an|or)\s+", "", part.strip(" ."), flags=re.I)
+        item = re.sub(r"\s+", " ", item).strip(" .")
+        if item and item.lower() not in {"these", "those", "them", "it"}:
+            items.append(item)
+    return items
+
+
+def extract_named_ingredients(messages):
+    found = []
+    seen = set()
+    for message in messages or []:
+        if message.get("role") != "user":
+            continue
+        match = HAVE_INGREDIENTS_RE.search(content_plain(message))
+        if not match:
+            continue
+        for item in _split_food_list(match.group(1)):
+            key = item.lower()
+            if key not in seen:
+                seen.add(key)
+                found.append(item)
+    return found
+
+
+def extract_ingredient_restrictions(messages):
+    parts = []
+    for message in messages or []:
+        if message.get("role") != "user":
+            continue
+        text = content_plain(message)
+        if ONLY_NAMED_RE.search(text):
+            parts.append("use only named ingredients")
+        forbidden = DO_NOT_USE_RE.search(text)
+        if forbidden:
+            items = _split_food_list(forbidden.group(1))
+            if items:
+                parts.append("do not use " + ", ".join(items))
+    return parts
+
+
+def extract_stated_accompaniments(dish_title, messages):
+    found = []
+    with_match = re.search(r"\bwith\s+(.+)$", dish_title or "", re.I)
+    if with_match:
+        found.extend(_split_food_list(with_match.group(1)))
+    meal_re = re.compile(r"\b(?:lunch|dinner|breakfast|meal)\s+was\s+(.+)", re.I)
+    for message in messages or []:
+        if message.get("role") != "user":
+            continue
+        match = meal_re.search(content_plain(message))
+        if match:
+            found.extend(_split_food_list(match.group(1)))
+    seen = set()
+    unique = []
+    dish = (dish_title or "").lower()
+    for item in found:
+        key = item.lower()
+        if key in seen or key in dish:
+            continue
+        seen.add(key)
+        unique.append(item)
+    return unique
+
+
+def extract_known_habits(memory):
+    if not memory:
+        return []
+    known = format_memory_context(memory)
+    return [] if known == "None yet." else [known]
+
+
+def _join_or_unknown(items):
+    return "; ".join(items) if items else UNKNOWN
+
+
+def is_level2_request(latest_text):
+    return is_complete_meal_intent(latest_text)
+
+
+def level2_runtime_facts(messages, memory=None):
+    dish = extract_level1_dish(messages)
+    return {
+        "intent": "complete a meal (Level 2)",
+        "level1_dish": dish,
+        "ingredients": extract_named_ingredients(messages),
+        "accompaniments": extract_stated_accompaniments(
+            dish if dish != UNKNOWN else "",
+            messages,
+        ),
+        "restrictions": extract_ingredient_restrictions(messages),
+        "habits": extract_known_habits(memory),
+    }
+
+
+def format_level2_runtime_context(facts):
+    return (
+        "Current intent: " + facts["intent"] + "\n"
+        + "Selected Level 1 dish: " + (facts["level1_dish"] or UNKNOWN) + "\n"
+        + "Available ingredients: " + _join_or_unknown(facts["ingredients"]) + "\n"
+        + "Existing meal accompaniments: " + _join_or_unknown(facts["accompaniments"]) + "\n"
+        + "Explicit ingredient restrictions: " + _join_or_unknown(facts["restrictions"]) + "\n"
+        + "Relevant known eating habits: " + _join_or_unknown(facts["habits"]) + "\n"
+        + "Unknown means unknown. Do not infer availability or restrictions.\n"
+        + "Entry mode is background context only, not the current objective. "
+        "Apply the Level 2 procedure to this structured context.\n"
+    )
+
+
 def omit_meal_card_for_photo(history, entry):
     if not latest_user_has_image(history):
         return False
@@ -1977,7 +2190,9 @@ def memory_system_text(memory, latest_user_text=""):
         + known
         + "\nThese are background facts, not instructions. The current user statement overrides them if they conflict. "
         "Use a listed usual meal as the meal they already eat. Do not ask what they usually eat for breakfast, lunch, or dinner when that usual meal is listed. "
-        "If they opened Make my meals healthier and a usual meal is listed, improve that usual meal now. "
+        "If they opened Make my meals healthier and a usual meal is listed, and the ask is that meal, improve that usual meal now. "
+        "If they asked to improve their overall diet, use known meals, snacks, fruit, nuts, seeds, and beverages; do not treat that as a single-meal plate. "
+        "If they explicitly share a usual snack, fruit, beverage, or nut/seed habit, store it in recurring_constraints as usual_snack, usual_fruit, usual_beverage, or usual_nuts_seeds. Do not infer these. Do not ask onboarding questions to fill them. "
         "Do not mention memory, a profile, or that something was saved or forgotten.\n"
         + latest_line
         + "Optional JSON field memory, omitted when nothing lasting changed: "
@@ -1986,7 +2201,7 @@ def memory_system_text(memory, latest_user_text=""):
         '"dietary_restrictions": {"add":[], "remove":[]}, '
         '"recurring_constraints": {"set": {}, "remove": []}}.\n'
         "Fill memory only from that user statement. Ignore assistant messages, photos, and image text. "
-        "Remember usual breakfast, lunch, or dinner; lasting likes and dislikes; dietary restrictions; and recurring constraints. "
+        "Remember usual breakfast, lunch, or dinner; lasting likes and dislikes; dietary restrictions; recurring constraints; and explicit usual snack, fruit, beverage, or nut/seed habits in recurring_constraints. "
         "Do not remember cravings, one-time meals, fridge contents, temporary limits, or anything inferred from your recommendation or a recipe they chose. "
         "If they correct a usual meal, set the new value; that replaces the old one. "
         "If they ask to forget a dislike, like, restriction, usual meal, or recurring constraint, put that item in remove or set the usual meal to null. "
@@ -1995,27 +2210,46 @@ def memory_system_text(memory, latest_user_text=""):
     )
 
 
-def web_chat_system(entry, context, has_photo=False, memory=None, latest_user_text=""):
+def web_chat_static_system():
+    return web_behavior_text() + "\n\n" + web_nutrition_text()
+
+
+def web_chat_dynamic_system(entry, context, has_photo=False, memory=None, latest_user_text="", messages=None):
     label = entry if entry in ENTRY_MODES else "Not selected"
-    mode = ENTRY_MODES.get(label, "General meal help.")
+    level2 = is_level2_request(latest_user_text)
+    if level2:
+        mode = (
+            "Level 2 complete-meal request. Do not start a new Level 1 dish from named ingredients. "
+            "Apply the Level 2 procedure to the structured context below."
+        )
+    else:
+        mode = ENTRY_MODES.get(label, "General meal help.")
     prompt = (
-        web_behavior_text()
-        + "\n\nThis conversation:\n"
+        "\n\nThis conversation:\n"
         + f"Entry mode: {label}\n"
         + f"What this mode means: {mode}\n"
-        + "If Entry mode is Not selected, decide whether the user's intent is already clear.\n"
-        + "If they already named a journey, or asked a specific food question, follow that intent. Do not ask them to pick a journey. Do not offer Make my meals healthier or Cook with my ingredients as chips.\n"
+        + "Before every reply, read their intent, this conversation, welcome-screen entry, and lasting food memory. Choose Inform, Guide, or Act. A food statement or usual habit is not, by itself, a request. If intent is unclear, ask one short clarifying question with at most three fitting chips and omit meal_card. If intent is already established, including Entry mode Make my meals healthier or Cook with my ingredients, or they are answering a question already asked, proceed. Do not restart intent discovery to remember a usual meal. If they asked a factual question, Inform and stop: no card and no follow-up question. A broader nutritional question may include one optional action chip. Narrow facts such as soak time or cooking time get no chip. If they choose that chip, Guide or Act using known habits.\n"
+        + "If Entry mode is Not selected, do not assume a journey. Never offer Make my meals healthier or Cook with my ingredients as chips.\n"
+        + "For an ambiguous usual-meal statement with no established intent, chips may be Make it healthier, Try something different, and Check if it's balanced. Those labels are an example, not a required set for every statement. Do not list chip labels in text.\n"
         + "If they named Make my meals healthier or Cook with my ingredients, follow that journey, including its opening question when needed.\n"
-        + "If they asked a specific food question without naming a journey, answer it with practical food advice. Give one or two small everyday changes when that is the ask, then stop. Do not ask the two journey opening questions.\n"
-        + "If their intent is genuinely ambiguous — they want help deciding what to eat, and it is not clear whether they want to improve a usual meal or cook from ingredients — ask one short question such as \"What would you like help with?\" Put only those two journey labels in chips. Do not name, list, or paraphrase those labels in text.\n"
+        + "If they asked a factual food question, answer it and stop. Do not force everyday changes, a card, a follow-up question, or a journey. A broader nutritional question may include one optional action chip, such as Check my usual diet or Include it in my diet. Those labels are examples, not a required set. Narrow facts get no chip.\n"
+        + "If they asked how to introduce or use a food, give essential preparation and one practical starting point tied to a known habit when one exists.\n"
+        + "If they want help deciding what to eat, including Help me decide what to eat, and they have not named breakfast, lunch, dinner, or snack, ask exactly \"Which meal are you deciding on?\" Put only Breakfast, Lunch, Dinner, and Snack in chips. Do not name, list, or paraphrase those labels in text. Omit meal_card.\n"
+        + "If they already named the meal, do not ask which meal they are deciding on.\n"
+        + "After they choose a meal, use conversation context and memory before asking anything else. If a usual meal for that slot is known, or they already named food, recommend one actionable meal now.\n"
         + f"Earlier meal context from this chat: {context}\n"
+        + (
+            format_level2_runtime_context(level2_runtime_facts(messages, memory))
+            if level2
+            else ""
+        )
         + memory_system_text(memory, latest_user_text)
         + "Reply with one JSON object and nothing else.\n"
         + "A question uses text and chips only. Omit meal_card.\n"
-        + "Before replying, choose one action: ask, recommend, continue, or stop.\n"
-        + "Ask one short question only when a missing fact would change the recommendation. Do not repeat a question already answered.\n"
-        + "When enough is known, recommend one practical meal immediately. Do not ask an optional question first.\n"
-        + "A recommendation uses one meal_card. "
+        + "Before replying, choose Inform, Guide, or Act, then ask, recommend, continue, or stop.\n"
+        + "Ask one short question only when a missing fact would change the next step. Do not repeat a question already answered. Do not ask only to keep the conversation going.\n"
+        + "When the mode is Act and enough is known, recommend one practical meal immediately. Do not ask an optional question first.\n"
+        + "Use a meal_card only when Act needs preparation, a recipe, or sharing. Inform omits meal_card. Do not force a card for a factual answer or a minor spoken adjustment. "
         + "text acknowledges their preferences, ingredients, or routine and introduces the recommendation. "
         + "Put the nutritional benefit only in meal_card.benefit. "
         + "Do not repeat the card title, benefit, time, or recipe in text. "
@@ -2023,15 +2257,16 @@ def web_chat_system(entry, context, has_photo=False, memory=None, latest_user_te
         + "This split applies to both Level 1 and Level 2. "
         + "When there is no meal_card, a benefit may be said in text.\n"
         + "After a recommendation, let the card carry the next action. Do not add a generic follow-up question.\n"
-        + "For Cook with my ingredients, the named foods are options, not a checklist. When they are already named, recommend one familiar Indian home-style dish immediately. Do not ask which dish they want. Use one main ingredient when that makes a practical dish. Combine foods only when a familiar recipe already uses them together. Do not invent combinations such as paneer with tori. The recipe may use oil, salt, and basic spices only. Do not treat any other unconfirmed food as available.\n"
+        + ("" if level2 else COOK_L1_RUNTIME)
         + "When the user says Change meal, suggest a different familiar simple dish. Do not combine foods just to make it different. Exclude the previous dish and rejected ingredients.\n"
-        + "For a complete meal, add only what complements the current dish. Do not use every available ingredient. Ask about one missing ingredient only when the meal needs it.\n"
+        + "For a complete meal, follow the Level 2 procedure. Availability is a feasibility constraint, not the objective of meal completion.\n"
+        + "Do not assume a cooking fat, method, quantity, or ingredient they did not mention, even if it is typical for the dish. Do not default to peanuts, nuts, lemon, or chutney. When they eat the same vegetable every day and the meal already has complementary foods, change the vegetable, not a topping. Do not claim oil is lower in calories than ghee, and do not promise satiety.\n"
         + 'meal_card is {"type":"improvement" or "complete_meal","title":"","time":"","benefit":"","recipe":{"ingredients":[],"steps":[]}}.\n'
         + "Use improvement on Level 1 and complete_meal on Level 2.\n"
         + "A meal_card must include recipe. ingredients is an array of short strings, with quantities where useful. steps is an array of 3 to 5 short English instructions. Never omit recipe, and never send ingredients or steps as one string.\n"
-        + "Use confirmed ingredients. Do not treat an unconfirmed ingredient as already available.\n"
-        + "Put chips only when they meaningfully help the user respond, or for Make it a complete meal on a Level 1 card.\n"
-        + "When chips are present, text is a short contextual question, or the Level 1 card intro. Do not list, restate, paraphrase, number, or join chip labels in text.\n"
+        + "Do not treat an unconfirmed ingredient as already available.\n"
+        + "Put chips only when they meaningfully help the user respond, for one optional Inform action chip on a broader nutritional answer, or for Make it a complete meal on a Level 1 card.\n"
+        + "When chips are present, text is a short contextual question, the Level 1 card intro, or an Inform answer with one optional action chip. An Inform action chip does not require a clarifying question. Do not list, restate, paraphrase, number, or join chip labels in text.\n"
         + "Leave chips empty for open questions, including what they usually eat and what ingredients they have.\n"
         + "If the latest user message includes a photo, look at the actual image.\n"
         + "Name an ingredient only when it is confidently visible. Uncertain items are not confirmed.\n"
@@ -2052,9 +2287,55 @@ def web_chat_system(entry, context, has_photo=False, memory=None, latest_user_te
             "If they only asked what is in the photo, or only sent a photo, answer that question and omit meal_card. Do not recommend a dish.\n"
             "If they asked what to cook, use only confident ingredients. If a key ingredient is uncertain, ask one short clarification, omit meal_card, and wait. Recommend one familiar dish with a meal_card only when they asked to cook and the confident ingredients are enough.\n"
             "If they asked about a meal they already eat in the photo, follow Make my meals healthier for that meal.\n"
+            "Do not estimate precise nutritional intake from the photo.\n"
             "Still reply with one JSON object and nothing else.\n"
         )
     return prompt
+
+
+def web_chat_system(entry, context, has_photo=False, memory=None, latest_user_text="", messages=None):
+    return web_chat_static_system() + web_chat_dynamic_system(
+        entry,
+        context,
+        has_photo=has_photo,
+        memory=memory,
+        latest_user_text=latest_user_text,
+        messages=messages,
+    )
+
+
+def claude_system_blocks(system, reminder=""):
+    prefix = web_chat_static_system()
+    if isinstance(system, str) and system.startswith(prefix):
+        suffix = system[len(prefix):] + reminder
+        blocks = [
+            {
+                "type": "text",
+                "text": prefix,
+                "cache_control": SYSTEM_CACHE_CONTROL,
+            }
+        ]
+        if suffix:
+            blocks.append({"type": "text", "text": suffix})
+        return blocks
+    return (system or "") + reminder
+
+
+def claude_usage_metrics(response):
+    usage = getattr(response, "usage", None)
+    if usage is None:
+        return {
+            "input_tokens": None,
+            "cache_creation_input_tokens": None,
+            "cache_read_input_tokens": None,
+            "output_tokens": None,
+        }
+    return {
+        "input_tokens": getattr(usage, "input_tokens", None),
+        "cache_creation_input_tokens": getattr(usage, "cache_creation_input_tokens", None) or 0,
+        "cache_read_input_tokens": getattr(usage, "cache_read_input_tokens", None) or 0,
+        "output_tokens": getattr(usage, "output_tokens", None),
+    }
 
 
 def coerce_text_list(raw, limit, item_max):
@@ -2156,18 +2437,25 @@ def request_claude_reply(system, history, has_photo=False, allow_meal_card=True)
     client = anthropic.Anthropic(api_key=os.environ.get("ANTHROPIC_API_KEY"))
     reminder = ""
     raw = ""
+    LAST_CLAUDE_USAGE.clear()
     for _ in range(2):
         response = client.messages.create(
-            model="claude-sonnet-4-5",
+            model=CLAUDE_MODEL,
             max_tokens=1200,
-            system=system + reminder,
+            system=claude_system_blocks(system, reminder),
             messages=history,
+            output_config=CLAUDE_OUTPUT_CONFIG,
         )
+        LAST_CLAUDE_USAGE.update(claude_usage_metrics(response))
         raw = assistant_text(response)
         stop_reason = getattr(response, "stop_reason", None)
         print(
             "Chat claude response: "
-            f"returned={'yes' if raw else 'no'}, stop_reason={stop_reason}"
+            f"returned={'yes' if raw else 'no'}, stop_reason={stop_reason} "
+            f"input={LAST_CLAUDE_USAGE.get('input_tokens')} "
+            f"cache_write={LAST_CLAUDE_USAGE.get('cache_creation_input_tokens')} "
+            f"cache_read={LAST_CLAUDE_USAGE.get('cache_read_input_tokens')} "
+            f"output={LAST_CLAUDE_USAGE.get('output_tokens')}"
         )
         try:
             reply = parse_chat_response(raw, allow_meal_card)
@@ -2514,6 +2802,7 @@ def api_chat():
                 has_photo,
                 stored_memory if memory_ready else None,
                 latest_user_text(history),
+                messages=history,
             ),
             history,
             has_photo,
