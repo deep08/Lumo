@@ -2,7 +2,15 @@ import secrets
 import unittest
 from unittest.mock import patch
 
-from app import app, get_user_memory, parse_device_token_hash, update_user_memory
+from postgrest.exceptions import APIError
+
+from app import (
+    app,
+    get_user_memory,
+    memory_error_summary,
+    parse_device_token_hash,
+    update_user_memory,
+)
 
 
 def _unavailable(*_args, **_kwargs):
@@ -30,6 +38,27 @@ class MemoryUnavailableTests(unittest.TestCase):
             "Content-Type": "application/json",
         }
         self.body = {"messages": [{"role": "user", "content": "What can I eat for breakfast?"}]}
+
+    def test_memory_error_summary_keeps_code_and_redacts_secrets(self):
+        leaked_hash = "a" * 64
+        error = APIError({
+            "code": "PGRST301",
+            "message": (
+                "No suitable key or wrong key type for "
+                "eyJhbGciOiJIUzI1NiJ9.eyJyb2xlIjoic2VydmljZV9yb2xlIn0.signature"
+            ),
+            "details": "stored preference vegetable poha " + leaked_hash,
+            "hint": "Bearer sb_secret_abcdefghijklmnopqrstuvwxyz",
+        })
+        summary = memory_error_summary(error)
+        self.assertIn("code=PGRST301", summary)
+        self.assertIn("message=No suitable key or wrong key type for [redacted]", summary)
+        self.assertNotIn("eyJ", summary)
+        self.assertNotIn("sb_secret", summary)
+        self.assertNotIn(leaked_hash, summary)
+        self.assertNotIn("poha", summary)
+        self.assertNotIn("hint=", summary)
+        self.assertNotIn("details=", summary)
 
     def test_get_user_memory_returns_none_when_supabase_raises(self):
         token_hash = parse_device_token_hash("Bearer " + self.token)

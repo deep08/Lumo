@@ -2606,6 +2606,35 @@ def public_user_memory(row):
     return memory
 
 
+_MEMORY_ERROR_SECRET = re.compile(
+    r"eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+"
+    r"|sb_(?:secret|publishable)_[A-Za-z0-9_-]+"
+    r"|Bearer\s+\S+"
+    r"|[0-9a-fA-F]{32,}"
+    r"|https?://\S+",
+    re.IGNORECASE,
+)
+
+
+def sanitize_memory_error_text(value):
+    text = " ".join(str(value).split())
+    text = _MEMORY_ERROR_SECRET.sub("[redacted]", text)
+    return text[:240]
+
+
+def memory_error_summary(error):
+    parts = []
+    code = getattr(error, "code", None)
+    if code not in (None, ""):
+        parts.append("code=" + sanitize_memory_error_text(code))
+    message = getattr(error, "message", None)
+    if not isinstance(message, str) or not message.strip():
+        message = None if parts else str(error)
+    if isinstance(message, str) and message.strip():
+        parts.append("message=" + sanitize_memory_error_text(message))
+    return " ".join(parts) if parts else type(error).__name__
+
+
 def get_user_memory(token_hash=None):
     token_hash = resolved_device_token_hash(token_hash)
     if not token_hash:
@@ -2620,7 +2649,7 @@ def get_user_memory(token_hash=None):
             .execute()
         )
     except Exception as error:
-        print(f"Memory load failed: {type(error).__name__}")
+        print(f"Memory load failed: {memory_error_summary(error)}")
         return None
     if not result.data:
         return {}
@@ -2651,7 +2680,7 @@ def update_user_memory(updates, token_hash=None):
             insert["token_hash"] = token_hash
             db.table("user_memory").insert(insert).execute()
     except Exception as error:
-        print(f"Memory save failed: {type(error).__name__}")
+        print(f"Memory save failed: {memory_error_summary(error)}")
         return None
     return get_user_memory(token_hash)
 
