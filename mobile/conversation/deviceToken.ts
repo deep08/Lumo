@@ -31,24 +31,51 @@ export async function generateDeviceToken(): Promise<string> {
   return bytesToHex(bytes);
 }
 
-async function nativeStore(): Promise<DeviceTokenStore> {
+function secureStore(): DeviceTokenStore {
+  return {
+    getItem: (key) => SecureStore.getItemAsync(key),
+    setItem: (key, value) => SecureStore.setItemAsync(key, value),
+  };
+}
+
+function browserStore(): DeviceTokenStore {
+  let storage: Storage;
   try {
-    const available = await SecureStore.isAvailableAsync();
-    if (!available) {
+    if (typeof localStorage === "undefined") {
       throw new Error("secure storage is unavailable");
     }
-    return {
-      getItem: (key) => SecureStore.getItemAsync(key),
-      setItem: (key, value) => SecureStore.setItemAsync(key, value),
-    };
+    storage = localStorage;
+  } catch (error) {
+    diagnose("device token storage", error);
+    throw error;
+  }
+  return {
+    async getItem(key) {
+      return storage.getItem(key);
+    },
+    async setItem(key, value) {
+      storage.setItem(key, value);
+      if (storage.getItem(key) !== value) {
+        throw new Error("device token storage failed");
+      }
+    },
+  };
+}
+
+async function defaultStore(): Promise<DeviceTokenStore> {
+  try {
+    if (await SecureStore.isAvailableAsync()) {
+      return secureStore();
+    }
   } catch (error) {
     diagnose("SecureStore initialization", error);
     throw error;
   }
+  return browserStore();
 }
 
 export async function getDeviceToken(store?: DeviceTokenStore): Promise<string> {
-  const storage = store ?? (await nativeStore());
+  const storage = store ?? (await defaultStore());
   try {
     const existing = await storage.getItem(DEVICE_TOKEN_KEY);
     if (existing && isDeviceToken(existing)) return existing;

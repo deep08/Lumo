@@ -1,7 +1,7 @@
-import { NativeModules } from "react-native";
+import { NativeModules, Platform } from "react-native";
 import { ChatMessage, EntryMode, MAX_CHAT_IMAGES, MealCard, MealRecipe, messageImageUris } from "../types";
 import { getDeviceToken } from "./deviceToken";
-import { isDevRuntime, resolveApiBaseUrl } from "./apiUrl";
+import { devApiHostname, isDevRuntime, resolveApiBaseUrl } from "./apiUrl";
 
 const ERROR_TEXT = "I couldn’t reach Lumo just now. Send that again.";
 
@@ -31,10 +31,15 @@ function metroHostname(): string | null {
   return null;
 }
 
+function pageHostname(): string | null {
+  if (Platform.OS !== "web" || typeof window === "undefined") return null;
+  return window.location.hostname;
+}
+
 export function apiBaseUrl(): string {
   return resolveApiBaseUrl({
     envUrl: process.env.EXPO_PUBLIC_API_URL,
-    metroHost: metroHostname(),
+    metroHost: devApiHostname(metroHostname(), pageHostname()),
     isDev: isDevRuntime(),
   });
 }

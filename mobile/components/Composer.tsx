@@ -17,6 +17,7 @@ import { BlurView } from "expo-blur";
 import * as ImagePicker from "expo-image-picker";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { colors, radius, space } from "../theme";
+import { bindWebGlass, webGlassColors, webGlassStyle } from "../webGlass";
 import { MAX_CHAT_IMAGES } from "../types";
 import { AddIcon, CameraIcon, GalleryIcon, SendIcon } from "./Icons";
 
@@ -60,7 +61,11 @@ function ComposerGlass() {
           style={styles.glassBlur}
         />
       ) : null}
-      <View pointerEvents="none" style={styles.glassFill} />
+      <View
+        pointerEvents="none"
+        ref={(node) => bindWebGlass(node, GLASS_BLUR_INTENSITY)}
+        style={[styles.glassFill, webGlassStyle(GLASS_BLUR_INTENSITY, webGlassColors.composer)]}
+      />
     </>
   );
 }
@@ -76,7 +81,11 @@ function MenuGlass() {
           style={styles.menuGlassBlur}
         />
       ) : null}
-      <View pointerEvents="none" style={styles.menuGlassFill} />
+      <View
+        pointerEvents="none"
+        ref={(node) => bindWebGlass(node, MENU_GLASS_BLUR_INTENSITY)}
+        style={[styles.menuGlassFill, webGlassStyle(MENU_GLASS_BLUR_INTENSITY, webGlassColors.menu)]}
+      />
     </>
   );
 }
@@ -94,16 +103,20 @@ export default function Composer({
   const inputFocusAt = useRef(0);
   const pendingMenuOpen = useRef(false);
   const contentScrollRef = useRef<ElementRef<typeof ScrollView>>(null);
+  const inputRef = useRef<ElementRef<typeof TextInput>>(null);
+  const composerRef = useRef<ElementRef<typeof View>>(null);
   const [keyboardVisible, setKeyboardVisible] = useState(Keyboard.isVisible());
   const [menuOpen, setMenuOpen] = useState(false);
   const [imageUris, setImageUris] = useState<string[]>([]);
   const [expanded, setExpanded] = useState(false);
   const [measureWidth, setMeasureWidth] = useState(0);
+  const [expandedTextWidth, setExpandedTextWidth] = useState(0);
   const [inputHeight, setInputHeight] = useState(LINE_HEIGHT);
   const [scrollable, setScrollable] = useState(false);
   const hasImages = imageUris.length > 0;
   const canSend = value.trim().length > 0 || hasImages;
   const stacked = expanded || hasImages;
+  const contentPad = stacked && !hasImages;
   const bottomInset = reserveBottomSafeArea && !keyboardVisible ? insets.bottom : 0;
 
   useEffect(() => {
@@ -136,6 +149,45 @@ export default function Composer({
     setScrollable(false);
   }, [value]);
 
+  useEffect(() => {
+    if (Platform.OS !== "web") return;
+    const composer = composerRef.current as unknown as HTMLElement | null;
+    if (!composer) return;
+    function syncChrome(event: FocusEvent) {
+      const input = inputRef.current as unknown as HTMLTextAreaElement | null;
+      if (input) input.style.outline = "none";
+      const next = event.type === "focusout" ? event.relatedTarget : event.target;
+      composer!.style.borderColor = next === input ? colors.borderSubtle : "";
+    }
+    composer.addEventListener("focusin", syncChrome);
+    composer.addEventListener("focusout", syncChrome);
+    return () => {
+      composer.removeEventListener("focusin", syncChrome);
+      composer.removeEventListener("focusout", syncChrome);
+    };
+  }, []);
+
+  function webInputNode() {
+    return inputRef.current as unknown as HTMLTextAreaElement | null;
+  }
+
+  function handleWebComposerMouseDown(event: { target?: unknown }) {
+    const target = event.target as {
+      closest?: (selector: string) => unknown;
+      tagName?: string;
+    } | null;
+    if (!target || target.tagName === "TEXTAREA") return;
+    if (
+      typeof target.closest === "function" &&
+      target.closest(
+        "[aria-label='Add'], [aria-label='Send message'], [aria-label='Remove photo'], [aria-label='Take a photo'], [aria-label='Choose from gallery'], [aria-label='Dismiss menu']",
+      )
+    ) {
+      return;
+    }
+    inputRef.current?.focus();
+  }
+
   function handleSubmit() {
     if (!canSend) return;
     onSubmit(value, imageUris);
@@ -163,10 +215,18 @@ export default function Composer({
 
   function handleInputFocus() {
     inputFocusAt.current = Date.now();
+    if (Platform.OS === "web") {
+      const node = webInputNode();
+      if (node) node.style.outline = "none";
+    }
     closeMenu();
   }
 
   function handleFieldLayout(event: LayoutChangeEvent) {
+    if (Platform.OS === "web" && stacked && !hasImages) {
+      const width = event.nativeEvent.layout.width - space[8] * 2;
+      if (width > 0 && Math.abs(width - expandedTextWidth) > 0.5) setExpandedTextWidth(width);
+    }
     if (stacked) return;
     const width = event.nativeEvent.layout.width;
     if (width <= 0) return;
@@ -188,6 +248,7 @@ export default function Composer({
       setScrollable(false);
       return;
     }
+    if (Platform.OS === "web" && !hasImages) return;
     if (hasImages) {
       setInputHeight(Math.max(Math.ceil(height), LINE_HEIGHT));
       setScrollable(false);
@@ -197,8 +258,14 @@ export default function Composer({
     setScrollable(height > MAX_TEXT_HEIGHT + 0.5);
   }
 
+  function handleExpandedMeasureLayout(event: LayoutChangeEvent) {
+    const height = event.nativeEvent.layout.height;
+    setInputHeight(clampedTextHeight(height));
+    setScrollable(height > MAX_TEXT_HEIGHT + 0.5);
+  }
+
   function handleContentSizeChange(event: TextInputContentSizeChangeEvent) {
-    if (!expanded) return;
+    if (!expanded || (Platform.OS === "web" && !hasImages)) return;
     const height = event.nativeEvent.contentSize.height;
     if (hasImages) {
       setInputHeight(Math.max(Math.ceil(height), LINE_HEIGHT));
@@ -330,7 +397,6 @@ export default function Composer({
     </Pressable>
   );
 
-  const contentPad = stacked && !hasImages;
   const fieldHeight = expanded ? inputHeight : LINE_HEIGHT;
   const field = (
     <View
@@ -345,6 +411,7 @@ export default function Composer({
       ]}
     >
       <TextInput
+        ref={inputRef}
         multiline
         scrollEnabled={scrollable}
         value={value}
@@ -359,7 +426,12 @@ export default function Composer({
         returnKeyType="send"
         submitBehavior="blurAndSubmit"
         underlineColorAndroid="transparent"
-        style={[styles.input, { height: fieldHeight }]}
+        {...(Platform.OS === "web" ? { pointerEvents: "auto" as const } : null)}
+        style={[
+          styles.input,
+          { height: fieldHeight },
+          Platform.OS === "web" && !scrollable ? styles.webInputClip : null,
+        ]}
       />
     </View>
   );
@@ -367,18 +439,23 @@ export default function Composer({
   return (
     <View
       onLayout={onLayout}
-      style={[styles.bar, tray && styles.barTray, { paddingBottom: space[12] + bottomInset }]}
+      style={[
+        styles.bar,
+        tray && styles.barTray,
+        { paddingBottom: space[12] + bottomInset },
+        Platform.OS === "web" ? styles.webHitTarget : null,
+      ]}
     >
       {menuOpen ? (
         <Pressable
           accessibilityLabel="Dismiss menu"
           onPress={dismissMenuAndKeyboard}
-          style={styles.screenDismiss}
+          style={[styles.screenDismiss, Platform.OS === "web" ? styles.webDismiss : null]}
         />
       ) : null}
-      <View style={styles.composerWrap}>
+      <View style={[styles.composerWrap, Platform.OS === "web" ? styles.webHitTarget : null]}>
         {menuOpen ? (
-          <View style={styles.menu}>
+          <View style={[styles.menu, Platform.OS === "web" ? styles.webMenu : null]}>
             <View style={styles.menuSurface}>
               <MenuGlass />
               <Pressable
@@ -404,18 +481,35 @@ export default function Composer({
           <Text
             pointerEvents="none"
             onLayout={handleMeasureLayout}
+            {...(Platform.OS === "web"
+              ? { accessible: false as const, accessibilityElementsHidden: true, importantForAccessibility: "no-hide-descendants" as const }
+              : null)}
             style={[styles.measure, { width: measureWidth }]}
+          >
+            {value === "" ? " " : value}
+          </Text>
+        ) : null}
+        {Platform.OS === "web" && expanded && !hasImages && expandedTextWidth > 0 ? (
+          <Text
+            pointerEvents="none"
+            accessible={false}
+            accessibilityElementsHidden
+            importantForAccessibility="no-hide-descendants"
+            onLayout={handleExpandedMeasureLayout}
+            style={[styles.measure, { width: expandedTextWidth }]}
           >
             {value === "" ? " " : value}
           </Text>
         ) : null}
         <View style={styles.composerShadow}>
           <View
+            ref={composerRef}
             style={[
               styles.composer,
               stacked && styles.composerExpanded,
               hasImages && styles.composerWithImage,
             ]}
+            {...(Platform.OS === "web" ? { onMouseDown: handleWebComposerMouseDown } : null)}
           >
             <ComposerGlass />
             {stacked ? null : addButton}
@@ -613,6 +707,19 @@ const styles = StyleSheet.create({
     fontWeight: "400",
     lineHeight: LINE_HEIGHT,
     includeFontPadding: false,
+  },
+  webHitTarget: {
+    pointerEvents: "auto",
+  },
+  webInputClip: {
+    overflow: "hidden",
+  },
+  webDismiss: {
+    pointerEvents: "auto",
+    backgroundColor: "rgba(0, 0, 0, 0.001)",
+  },
+  webMenu: {
+    zIndex: 4,
   },
   input: {
     width: "100%",

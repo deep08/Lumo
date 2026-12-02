@@ -17,6 +17,7 @@ import ImageViewer from "../components/ImageViewer";
 import Loader from "../components/Loader";
 import RecommendationCard from "../components/RecommendationCard";
 import { colors, radius, space } from "../theme";
+import { bindWebGlass, webGlassColors, webGlassStyle } from "../webGlass";
 import { ChatMessage, ConversationPhase, messageImageUris } from "../types";
 
 const HEADER_BLUR_INTENSITY = 20;
@@ -37,7 +38,11 @@ function HeaderGlass() {
           style={styles.headerGlassBlur}
         />
       ) : null}
-      <View pointerEvents="none" style={styles.headerGlassFill} />
+      <View
+        pointerEvents="none"
+        ref={(node) => bindWebGlass(node, HEADER_BLUR_INTENSITY)}
+        style={[styles.headerGlassFill, webGlassStyle(HEADER_BLUR_INTENSITY, webGlassColors.header)]}
+      />
     </>
   );
 }
@@ -213,21 +218,32 @@ export default function ConversationScreen({
               accessibilityLabel="Back"
               hitSlop={HEADER_BUTTON_HIT_SLOP}
               onPress={onBack}
-              style={({ pressed }) => [styles.headerButton, pressed && styles.headerPressed]}
+              style={({ pressed }) => [
+                styles.headerButton,
+                Platform.OS === "web" ? styles.webHeaderButton : null,
+                pressed && styles.headerPressed,
+              ]}
             >
               <BackIcon />
             </Pressable>
             <Pressable
               accessibilityLabel="More"
               hitSlop={HEADER_BUTTON_HIT_SLOP}
-              style={({ pressed }) => [styles.headerButton, pressed && styles.headerPressed]}
+              style={({ pressed }) => [
+                styles.headerButton,
+                Platform.OS === "web" ? styles.webHeaderButton : null,
+                pressed && styles.headerPressed,
+              ]}
             >
               <MoreIcon />
             </Pressable>
           </View>
         </View>
       </View>
-      <View pointerEvents="box-none" style={styles.composerDock}>
+      <View
+        pointerEvents={Platform.OS === "web" ? "auto" : "box-none"}
+        style={styles.composerDock}
+      >
         <Composer
           tray
           value={draft}
@@ -287,6 +303,9 @@ const styles = StyleSheet.create({
   },
   headerPressed: {
     backgroundColor: "rgba(242, 241, 241, 0.55)",
+  },
+  webHeaderButton: {
+    backgroundColor: webGlassColors.headerButton,
   },
   thread: {
     flex: 1,

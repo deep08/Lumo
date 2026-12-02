@@ -2771,8 +2771,69 @@ def save_parsed_memory(current, update):
         return None
 
 
-@app.route("/api/chat", methods=["POST"])
+def _ipv4_octet(value):
+    if not value.isdigit():
+        return None
+    number = int(value)
+    if number > 255:
+        return None
+    return number
+
+
+def _private_ipv4(host):
+    parts = host.split(".")
+    if len(parts) != 4:
+        return False
+    numbers = [_ipv4_octet(part) for part in parts]
+    if any(number is None for number in numbers):
+        return False
+    first, second = numbers[0], numbers[1]
+    if first == 10:
+        return True
+    if first == 192 and second == 168:
+        return True
+    return first == 172 and 16 <= second <= 31
+
+
+def is_local_web_origin(origin):
+    if not isinstance(origin, str) or not origin.startswith("http://"):
+        return False
+    host_port = origin[len("http://"):]
+    if "/" in host_port or host_port.count(":") != 1:
+        return False
+    host, port = host_port.split(":", 1)
+    if not port.isdigit() or not 1 <= int(port) <= 65535:
+        return False
+    if host in ("localhost", "127.0.0.1"):
+        return True
+    return _private_ipv4(host)
+
+
+def apply_local_web_cors(response):
+    if request.path != "/api/chat":
+        return response
+    origin = request.headers.get("Origin") or ""
+    if not is_local_web_origin(origin):
+        return response
+    response.headers["Access-Control-Allow-Origin"] = origin
+    response.headers["Vary"] = "Origin"
+    response.headers["Access-Control-Allow-Headers"] = "Content-Type, Authorization"
+    response.headers["Access-Control-Allow-Methods"] = "POST, OPTIONS"
+    return response
+
+
+@app.after_request
+def local_web_cors(response):
+    return apply_local_web_cors(response)
+
+
+@app.route("/api/chat", methods=["POST", "OPTIONS"])
 def api_chat():
+    if request.method == "OPTIONS":
+        origin = request.headers.get("Origin") or ""
+        if not is_local_web_origin(origin):
+            return jsonify({"error": "Origin is not allowed."}), 403
+        return "", 204
     try:
         g.device_token_hash = parse_device_token_hash(request.headers.get("Authorization"))
     except ValueError:

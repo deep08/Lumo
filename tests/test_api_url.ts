@@ -1,4 +1,4 @@
-import { resolveApiBaseUrl } from "../mobile/conversation/apiUrl.ts";
+import { devApiHostname, resolveApiBaseUrl } from "../mobile/conversation/apiUrl.ts";
 
 const results: string[] = [];
 function check(name: string, ok: boolean) {
@@ -14,6 +14,21 @@ check(
 check(
   "dev_localhost_fallback",
   resolveApiBaseUrl({ envUrl: "", metroHost: null, isDev: true }) === "http://127.0.0.1:5001",
+);
+check("web_lan_page_host", devApiHostname(null, "192.168.1.7") === "192.168.1.7");
+check("web_localhost_page_has_no_lan_host", devApiHostname("localhost", "127.0.0.1") === null);
+check(
+  "web_lan_page_beats_loopback_bundle",
+  devApiHostname("localhost", "192.168.1.7") === "192.168.1.7",
+);
+check("native_metro_lan_host", devApiHostname("192.168.1.7", null) === "192.168.1.7");
+check(
+  "web_lan_api",
+  resolveApiBaseUrl({
+    envUrl: null,
+    metroHost: devApiHostname(null, "192.168.1.7"),
+    isDev: true,
+  }) === "http://192.168.1.7:5001",
 );
 check(
   "dev_allows_http_env",

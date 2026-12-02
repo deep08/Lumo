@@ -1,5 +1,17 @@
 export const API_PORT = 5001;
 
+const LOOPBACK_HOSTS = new Set(["localhost", "127.0.0.1", "::1"]);
+
+function usableDevHost(host?: string | null): string | null {
+  const value = host?.trim() ?? "";
+  if (!value || LOOPBACK_HOSTS.has(value)) return null;
+  return value;
+}
+
+export function devApiHostname(metroHost?: string | null, pageHost?: string | null): string | null {
+  return usableDevHost(pageHost) ?? usableDevHost(metroHost);
+}
+
 export function resolveApiBaseUrl({
   envUrl,
   metroHost,
