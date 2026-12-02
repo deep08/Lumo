@@ -1,3 +1,4 @@
+import os
 import unittest
 
 from app import app
@@ -77,6 +78,58 @@ class LocalWebCorsTests(unittest.TestCase):
 
         webhook = self.client.get("/webhook", headers={"Origin": "http://localhost:8081"})
         self.assertNotIn("Access-Control-Allow-Origin", webhook.headers)
+
+    def test_configured_https_origin_is_allowed(self):
+        previous = os.environ.get("LUMO_WEB_ORIGINS")
+        os.environ["LUMO_WEB_ORIGINS"] = "https://app.example.com, http://insecure.example, *"
+        try:
+            allowed = self.client.options(
+                "/api/chat",
+                headers={"Origin": "https://app.example.com"},
+            )
+            self.assertEqual(allowed.status_code, 204)
+            self.assertEqual(allowed.headers["Access-Control-Allow-Origin"], "https://app.example.com")
+            rejected = self.client.options("/api/chat", headers={"Origin": "https://evil.example"})
+            self.assertEqual(rejected.status_code, 403)
+            self.assertNotIn("Access-Control-Allow-Origin", rejected.headers)
+            insecure = self.client.options(
+                "/api/chat",
+                headers={"Origin": "http://insecure.example"},
+            )
+            self.assertEqual(insecure.status_code, 403)
+        finally:
+            if previous is None:
+                os.environ.pop("LUMO_WEB_ORIGINS", None)
+            else:
+                os.environ["LUMO_WEB_ORIGINS"] = previous
+
+    def test_railway_rejects_local_http_origins(self):
+        previous_origins = os.environ.get("LUMO_WEB_ORIGINS")
+        previous_railway = os.environ.get("RAILWAY_ENVIRONMENT")
+        os.environ["LUMO_WEB_ORIGINS"] = "https://app.example.com"
+        os.environ["RAILWAY_ENVIRONMENT"] = "production"
+        try:
+            local = self.client.options(
+                "/api/chat",
+                headers={"Origin": "http://192.168.1.7:8081"},
+            )
+            self.assertEqual(local.status_code, 403)
+            self.assertNotIn("Access-Control-Allow-Origin", local.headers)
+            hosted = self.client.options(
+                "/api/chat",
+                headers={"Origin": "https://app.example.com"},
+            )
+            self.assertEqual(hosted.status_code, 204)
+            self.assertEqual(hosted.headers["Access-Control-Allow-Origin"], "https://app.example.com")
+        finally:
+            if previous_origins is None:
+                os.environ.pop("LUMO_WEB_ORIGINS", None)
+            else:
+                os.environ["LUMO_WEB_ORIGINS"] = previous_origins
+            if previous_railway is None:
+                os.environ.pop("RAILWAY_ENVIRONMENT", None)
+            else:
+                os.environ["RAILWAY_ENVIRONMENT"] = previous_railway
 
 
 if __name__ == "__main__":

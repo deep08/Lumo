@@ -5,6 +5,8 @@ import { devApiHostname, isDevRuntime, resolveApiBaseUrl } from "./apiUrl";
 
 const ERROR_TEXT = "I couldn’t reach Lumo just now. Send that again.";
 
+export class ChatLimitError extends Error {}
+
 type SourceCodeModule = {
   scriptURL?: string;
   getConstants?: () => { scriptURL?: string };
@@ -204,6 +206,7 @@ export async function requestReply({
   }
 
   const data = (await response.json().catch(() => null)) as {
+    error?: unknown;
     text?: unknown;
     chips?: unknown;
     meal_card?: {
@@ -214,6 +217,12 @@ export async function requestReply({
       recipe?: { ingredients?: unknown; steps?: unknown };
     } | null;
   } | null;
+  if (response.status === 429) {
+    const serverMessage = typeof data?.error === "string" ? data.error.trim() : "";
+    throw new ChatLimitError(
+      serverMessage || "Lumo needs a short rest. Please try again in a little while.",
+    );
+  }
   if (!response.ok || !data || typeof data.text !== "string" || !data.text.trim()) {
     diagnose("API request", new Error(`HTTP ${response.status}`));
     throw new Error("chat failed");

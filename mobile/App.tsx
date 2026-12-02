@@ -4,7 +4,7 @@ import { useFonts } from "expo-font";
 import { StatusBar } from "expo-status-bar";
 import { SafeAreaProvider, useSafeAreaInsets } from "react-native-safe-area-context";
 import BrandBackdrop from "./components/BrandBackdrop";
-import { ERROR_TEXT, requestReply } from "./conversation/api";
+import { ChatLimitError, ERROR_TEXT, requestReply } from "./conversation/api";
 import ConversationScreen from "./screens/ConversationScreen";
 import FirstWelcomeScreen from "./screens/FirstWelcomeScreen";
 import SplashScreen from "./screens/SplashScreen";
@@ -202,12 +202,13 @@ export default function App() {
           messages: [...messages, assistantMessage(reply.text, reply.chips, reply.meal ?? undefined)],
         });
       })
-      .catch(() => {
+      .catch((error: unknown) => {
         if (requestRef.current !== requestId) return;
+        const text = error instanceof ChatLimitError ? error.message : ERROR_TEXT;
         commitConversation({
           phase: "ready",
           entry,
-          messages: [...messages, assistantMessage(ERROR_TEXT)],
+          messages: [...messages, assistantMessage(text)],
         });
       })
       .finally(() => {

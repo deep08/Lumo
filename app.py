@@ -10,6 +10,8 @@ import json
 import os
 import re
 import threading
+import time
+from collections import deque
 from datetime import datetime, date, timezone
 from supabase import create_client
 
@@ -2809,11 +2811,134 @@ def is_local_web_origin(origin):
     return _private_ipv4(host)
 
 
+def is_configured_https_origin(origin):
+    if not isinstance(origin, str) or not origin.startswith("https://"):
+        return False
+    rest = origin[len("https://"):]
+    if not rest or any(char in rest for char in " /*?#@"):
+        return False
+    return True
+
+
+def configured_https_origins():
+    raw = os.environ.get("LUMO_WEB_ORIGINS", "")
+    return {item.strip() for item in raw.split(",") if is_configured_https_origin(item.strip())}
+
+
+CHAT_RATE_LIMIT_ERROR = "Lumo needs a short rest. Please try again in a little while."
+CHAT_LIMIT_ENV = {
+    "device_hourly": ("LUMO_CHAT_DEVICE_HOURLY", 20),
+    "device_daily": ("LUMO_CHAT_DEVICE_DAILY", 60),
+    "ip_hourly": ("LUMO_CHAT_IP_HOURLY", 60),
+    "ip_daily": ("LUMO_CHAT_IP_DAILY", 200),
+    "global_daily": ("LUMO_CHAT_GLOBAL_DAILY", 500),
+}
+
+
+def chat_limit_value(name):
+    env_name, default = CHAT_LIMIT_ENV[name]
+    raw = os.environ.get(env_name, "").strip()
+    if not raw:
+        return default
+    try:
+        value = int(raw)
+    except ValueError:
+        return default
+    if value < 1:
+        return default
+    return value
+
+
+def chat_limits_from_env():
+    return {
+        "device": (
+            (3600, chat_limit_value("device_hourly")),
+            (86400, chat_limit_value("device_daily")),
+        ),
+        "ip": (
+            (3600, chat_limit_value("ip_hourly")),
+            (86400, chat_limit_value("ip_daily")),
+        ),
+        "global": ((86400, chat_limit_value("global_daily")),),
+    }
+
+
+class ChatRateLimiter:
+    def __init__(self, device_limits=None, ip_limits=None, global_limits=None):
+        configured = chat_limits_from_env()
+        self.device_limits = device_limits if device_limits is not None else configured["device"]
+        self.ip_limits = ip_limits if ip_limits is not None else configured["ip"]
+        self.global_limits = global_limits if global_limits is not None else configured["global"]
+        self._lock = threading.Lock()
+        self._events = {}
+
+    def reset(self):
+        with self._lock:
+            self._events.clear()
+
+    def allow(self, ip, token_hash, now=None):
+        now = time.time() if now is None else now
+        with self._lock:
+            global_events = self._prune(("global", "all"), self.global_limits, now)
+            ip_events = self._prune(("ip", ip), self.ip_limits, now)
+            device_events = None
+            if token_hash:
+                device_events = self._prune(("device", token_hash), self.device_limits, now)
+            if self._blocked(global_events, self.global_limits, now):
+                return False
+            if self._blocked(ip_events, self.ip_limits, now):
+                return False
+            if device_events is not None and self._blocked(device_events, self.device_limits, now):
+                return False
+            global_events.append(now)
+            ip_events.append(now)
+            if device_events is not None:
+                device_events.append(now)
+            return True
+
+    def _prune(self, key, limits, now):
+        window = max(seconds for seconds, _maximum in limits)
+        events = self._events.setdefault(key, deque())
+        cutoff = now - window
+        while events and events[0] <= cutoff:
+            events.popleft()
+        return events
+
+    @staticmethod
+    def _blocked(events, limits, now):
+        for seconds, maximum in limits:
+            count = sum(1 for stamp in events if now - seconds < stamp <= now)
+            if count >= maximum:
+                return True
+        return False
+
+
+chat_rate_limiter = ChatRateLimiter()
+
+
+def chat_client_ip():
+    forwarded = request.headers.get("X-Forwarded-For", "")
+    parts = [part.strip() for part in forwarded.split(",") if part.strip()]
+    if parts:
+        return parts[-1][:128]
+    return (request.remote_addr or "unknown")[:128]
+
+
+def local_origins_allowed():
+    return not os.environ.get("RAILWAY_ENVIRONMENT")
+
+
+def is_allowed_chat_origin(origin):
+    if origin in configured_https_origins():
+        return True
+    return local_origins_allowed() and is_local_web_origin(origin)
+
+
 def apply_local_web_cors(response):
     if request.path != "/api/chat":
         return response
     origin = request.headers.get("Origin") or ""
-    if not is_local_web_origin(origin):
+    if not is_allowed_chat_origin(origin):
         return response
     response.headers["Access-Control-Allow-Origin"] = origin
     response.headers["Vary"] = "Origin"
@@ -2831,7 +2956,7 @@ def local_web_cors(response):
 def api_chat():
     if request.method == "OPTIONS":
         origin = request.headers.get("Origin") or ""
-        if not is_local_web_origin(origin):
+        if not is_allowed_chat_origin(origin):
             return jsonify({"error": "Origin is not allowed."}), 403
         return "", 204
     try:
@@ -2849,6 +2974,8 @@ def api_chat():
     history = recent_model_turns(messages)
     if not history:
         return jsonify({"error": "A user message is required."}), 400
+    if not chat_rate_limiter.allow(chat_client_ip(), g.device_token_hash):
+        return jsonify({"error": CHAT_RATE_LIMIT_ERROR}), 429
     stored_memory = get_user_memory() if g.device_token_hash else None
     memory_ready = bool(g.device_token_hash) and stored_memory is not None
     has_photo = latest_user_has_image(history)

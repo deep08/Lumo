@@ -1,4 +1,4 @@
-import { Pressable, Share, StyleSheet, Text, View } from "react-native";
+import { Alert, Platform, Pressable, Share, StyleSheet, Text, View } from "react-native";
 import { colors, fonts, radius, space } from "../theme";
 import { MealCard } from "../types";
 
@@ -19,12 +19,77 @@ function shareMessageFor(meal: MealCard) {
   return `Please make ${name || "this meal"}.`;
 }
 
-async function shareMeal(meal: MealCard) {
+function shareWasCancelled(error: unknown) {
+  return error instanceof DOMException && error.name === "AbortError";
+}
+
+function copyWithCommand(message: string) {
+  if (typeof document === "undefined") return false;
+  const field = document.createElement("textarea");
+  field.value = message;
+  field.setAttribute("readonly", "");
+  field.setAttribute("aria-hidden", "true");
+  field.style.position = "fixed";
+  field.style.top = "0";
+  field.style.left = "0";
+  field.style.opacity = "0";
+  document.body.appendChild(field);
+  field.focus();
+  field.select();
+  field.setSelectionRange(0, message.length);
+  let copied = false;
   try {
-    await Share.share({ message: shareMessageFor(meal) });
+    copied = document.execCommand("copy");
   } catch {
+    copied = false;
+  } finally {
+    field.remove();
+  }
+  return copied;
+}
+
+async function copyShareMessage(message: string) {
+  if (typeof navigator.clipboard?.writeText === "function" && window.isSecureContext) {
+    try {
+      await navigator.clipboard.writeText(message);
+      return true;
+    } catch {
+      return copyWithCommand(message);
+    }
+  }
+  return copyWithCommand(message);
+}
+
+function reportShareResult(copied: boolean) {
+  if (copied) {
+    Alert.alert("Copied", "The meal request is on the clipboard.");
     return;
   }
+  Alert.alert("Couldn't share", "Sharing isn't available in this browser.");
+}
+
+function shareMealOnWeb(message: string) {
+  const payload = { text: message };
+  if (typeof navigator.share === "function") {
+    const canShare = typeof navigator.canShare !== "function" || navigator.canShare(payload);
+    if (canShare) {
+      navigator.share(payload).catch((error: unknown) => {
+        if (shareWasCancelled(error)) return;
+        void copyShareMessage(message).then(reportShareResult);
+      });
+      return;
+    }
+  }
+  void copyShareMessage(message).then(reportShareResult);
+}
+
+function shareMeal(meal: MealCard) {
+  const message = shareMessageFor(meal);
+  if (Platform.OS === "web") {
+    shareMealOnWeb(message);
+    return;
+  }
+  Share.share({ message }).catch(() => undefined);
 }
 
 function EyebrowDot() {
@@ -135,9 +200,7 @@ export default function RecommendationCard({
         <Pressable
           accessibilityRole="button"
           accessibilityLabel="Share"
-          onPress={() => {
-            void shareMeal(meal);
-          }}
+          onPress={() => shareMeal(meal)}
           style={({ pressed }) => [styles.button, styles.buttonPrimary, pressed && styles.buttonPrimaryPressed]}
         >
           <Text style={styles.buttonPrimaryLabel}>Share</Text>
