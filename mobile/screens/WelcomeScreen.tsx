@@ -11,6 +11,7 @@ import {
   View,
   useWindowDimensions,
   type KeyboardEvent,
+  type ViewStyle,
 } from "react-native";
 import { SafeAreaView, useSafeAreaInsets } from "react-native-safe-area-context";
 import BrandBackdrop from "../components/BrandBackdrop";
@@ -18,6 +19,10 @@ import Composer from "../components/Composer";
 import { colors, fonts, radius } from "../theme";
 
 const mascot = require("../assets/mascot-splash.png");
+
+// Mascot 82 + hero gap 24 + title 30 + copy gap 4 + support 24.
+const HERO_BLOCK_HEIGHT = 164;
+const WELCOME_HERO_STYLE_ID = "lumo-welcome-hero";
 
 const suggestions = [
   {
@@ -47,6 +52,23 @@ function overlapFromEvent(windowHeight: number, event: KeyboardEvent) {
   return Math.max(0, windowHeight - event.endCoordinates.screenY);
 }
 
+const webFrameStyle = {
+  position: "fixed",
+  top: 0,
+  right: 0,
+  bottom: 0,
+  left: 0,
+  overflow: "hidden",
+} as unknown as ViewStyle;
+
+function markWelcomeHero(role: "slot" | "content") {
+  return (node: unknown) => {
+    if (Platform.OS !== "web" || node == null || typeof node !== "object") return;
+    const element = node as { dataset?: { lumoWelcomeHero?: string } };
+    if (element.dataset) element.dataset.lumoWelcomeHero = role;
+  };
+}
+
 export default function WelcomeScreen({ draft, onDraftChange, onSend }: WelcomeScreenProps) {
   const insets = useSafeAreaInsets();
   const { height: windowHeight } = useWindowDimensions();
@@ -69,16 +91,38 @@ export default function WelcomeScreen({ draft, onDraftChange, onSend }: WelcomeS
     return () => frame.remove();
   }, [windowHeight]);
 
+  useEffect(() => {
+    if (Platform.OS !== "web" || typeof document === "undefined") return;
+    if (document.getElementById(WELCOME_HERO_STYLE_ID)) return;
+    const style = document.createElement("style");
+    style.id = WELCOME_HERO_STYLE_ID;
+    style.textContent = `
+      [data-lumo-welcome-hero="slot"] { container-type: size; }
+      @container (max-height: ${HERO_BLOCK_HEIGHT - 1}px) {
+        [data-lumo-welcome-hero="content"] { display: none !important; }
+      }
+    `;
+    document.head.appendChild(style);
+  }, []);
+
+  const webFrame = Platform.OS === "web" ? webFrameStyle : null;
+
   if (!fontsLoaded && !fontError) {
-    return <BrandBackdrop pinned />;
+    return <BrandBackdrop pinned={Platform.OS !== "web"} style={webFrame} />;
   }
 
   return (
-    <BrandBackdrop pinned>
-      <View style={[styles.keyboardShift, { paddingBottom: keyboardInset > 0 ? keyboardInset : insets.bottom }]}>
+    <BrandBackdrop pinned={Platform.OS !== "web"} style={webFrame}>
+      <View
+        style={[
+          styles.keyboardShift,
+          Platform.OS === "web" && styles.webColumn,
+          { paddingBottom: keyboardInset > 0 ? keyboardInset : insets.bottom },
+        ]}
+      >
         <ScrollView
-          style={styles.scroll}
-          contentContainerStyle={styles.scrollContent}
+          style={[styles.scroll, Platform.OS === "web" && styles.webColumn]}
+          contentContainerStyle={[styles.scrollContent, Platform.OS === "web" && styles.webScrollContent]}
           keyboardDismissMode={Platform.OS === "ios" ? "interactive" : "on-drag"}
           keyboardShouldPersistTaps="handled"
           alwaysBounceVertical
@@ -88,21 +132,20 @@ export default function WelcomeScreen({ draft, onDraftChange, onSend }: WelcomeS
           contentInsetAdjustmentBehavior="never"
           automaticallyAdjustKeyboardInsets={false}
         >
-          <SafeAreaView collapsable={false} style={styles.safe} edges={["top"]}>
-            <View style={styles.hero}>
-              <Image
-                source={mascot}
-                style={styles.mascot}
-                resizeMode="contain"
-                accessibilityLabel="Lumo"
-                accessibilityIgnoresInvertColors
-              />
-              <View style={styles.copy}>
-                <Text style={styles.title}>Hi there! I’m Lumo</Text>
-                <Text style={styles.support}>What would you like help with?</Text>
-              </View>
+          <SafeAreaView collapsable={false} style={[styles.safe, Platform.OS === "web" && styles.webFill]} edges={["top"]}>
+            <View
+              style={[styles.hero, Platform.OS === "web" && styles.webHeroSlot]}
+              ref={Platform.OS === "web" ? markWelcomeHero("slot") : undefined}
+            >
+              {Platform.OS === "web" ? (
+                <View ref={markWelcomeHero("content")} style={styles.webHeroContent}>
+                  {heroBody}
+                </View>
+              ) : (
+                heroBody
+              )}
             </View>
-            <View style={styles.suggestions}>
+            <View style={[styles.suggestions, Platform.OS === "web" && styles.webSuggestions]}>
               {suggestions.map((suggestion) => (
                 <Pressable
                   key={suggestion.id}
@@ -138,6 +181,33 @@ export default function WelcomeScreen({ draft, onDraftChange, onSend }: WelcomeS
 }
 
 const styles = StyleSheet.create({
+  webColumn: {
+    minHeight: 0,
+  },
+  webScrollContent: {
+    flexGrow: 1,
+    flexShrink: 1,
+  },
+  webFill: {
+    flex: 1,
+    minHeight: 0,
+  },
+  webHeroSlot: {
+    flexGrow: 1,
+    flexShrink: 1,
+    flexBasis: 0,
+    minHeight: 0,
+    overflow: "hidden",
+  },
+  webSuggestions: {
+    flexGrow: 0,
+    flexShrink: 0,
+  },
+  webHeroContent: {
+    width: "100%",
+    alignItems: "center",
+    gap: 24,
+  },
   keyboardShift: {
     flex: 1,
   },
@@ -220,3 +290,19 @@ const styles = StyleSheet.create({
     letterSpacing: -0.24,
   },
 });
+
+const heroBody = (
+  <>
+    <Image
+      source={mascot}
+      style={styles.mascot}
+      resizeMode="contain"
+      accessibilityLabel="Lumo"
+      accessibilityIgnoresInvertColors
+    />
+    <View style={styles.copy}>
+      <Text style={styles.title}>Hi there! I’m Lumo</Text>
+      <Text style={styles.support}>What would you like help with?</Text>
+    </View>
+  </>
+);
