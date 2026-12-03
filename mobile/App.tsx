@@ -1,17 +1,17 @@
 import { useEffect, useRef, useState } from "react";
-import { KeyboardAvoidingView, Platform, Pressable, StyleSheet, Text, View } from "react-native";
+import { KeyboardAvoidingView, Platform, StyleSheet, View } from "react-native";
 import { useFonts } from "expo-font";
 import { StatusBar } from "expo-status-bar";
-import { SafeAreaProvider, useSafeAreaInsets } from "react-native-safe-area-context";
+import { SafeAreaProvider } from "react-native-safe-area-context";
 import BrandBackdrop from "./components/BrandBackdrop";
 import { ChatLimitError, ERROR_TEXT, requestReply } from "./conversation/api";
 import ConversationScreen from "./screens/ConversationScreen";
 import FirstWelcomeScreen from "./screens/FirstWelcomeScreen";
 import SplashScreen from "./screens/SplashScreen";
 import WelcomeScreen from "./screens/WelcomeScreen";
-import { colors, fonts, radius } from "./theme";
+import { colors, fonts } from "./theme";
 import { ChatMessage, ConversationState, EntryMode, MAX_CHAT_IMAGES } from "./types";
-import { clearWelcomeComplete, readWelcomeComplete, writeWelcomeComplete } from "./welcomeCompletion";
+import { readWelcomeComplete, writeWelcomeComplete } from "./welcomeCompletion";
 
 const SPLASH_MS = 1600;
 
@@ -173,16 +173,6 @@ export default function App() {
       });
   }
 
-  function previewFirstWelcome() {
-    if (!__DEV__) return;
-    clearWelcomeComplete()
-      .catch(() => undefined)
-      .finally(() => {
-        setWelcomeComplete(false);
-        setView("firstWelcome");
-      });
-  }
-
   function ask(entry: EntryMode, messages: ChatMessage[]) {
     const requestId = requestRef.current + 1;
     requestRef.current = requestId;
@@ -250,6 +240,18 @@ export default function App() {
     commitConversation(toggleRecipe(conversationRef.current, messageId));
   }
 
+  function startNewChat() {
+    requestRef.current += 1;
+    submittingRef.current = false;
+    setDraft("");
+    commitConversation({
+      phase: "ready",
+      entry: null,
+      messages: [],
+    });
+    setView("welcome");
+  }
+
   return (
     <SafeAreaProvider>
       <View style={[styles.screen, view === "welcome" && styles.welcomeRoot]}>
@@ -285,28 +287,12 @@ export default function App() {
               onChangeMeal={changeMeal}
               onToggleRecipe={toggleMessageRecipe}
               onBack={() => setView("welcome")}
+              onNewChat={startNewChat}
             />
           )}
         </KeyboardAvoidingView>
-        {__DEV__ && (view === "welcome" || view === "conversation") ? (
-          <DevWelcomePreview onPress={previewFirstWelcome} />
-        ) : null}
       </View>
     </SafeAreaProvider>
-  );
-}
-
-function DevWelcomePreview({ onPress }: { onPress: () => void }) {
-  const insets = useSafeAreaInsets();
-  return (
-    <Pressable
-      accessibilityRole="button"
-      accessibilityLabel="Show Get started"
-      onPress={onPress}
-      style={[styles.devPreview, { top: insets.top + 8 }]}
-    >
-      <Text style={styles.devPreviewLabel}>Show Get started</Text>
-    </Pressable>
   );
 }
 
@@ -327,20 +313,5 @@ const styles = StyleSheet.create({
   },
   welcomeKeyboard: {
     backgroundColor: "transparent",
-  },
-  devPreview: {
-    position: "absolute",
-    right: 12,
-    zIndex: 20,
-    paddingHorizontal: 12,
-    paddingVertical: 8,
-    borderRadius: radius.pill,
-    backgroundColor: colors.buttonPrimary,
-  },
-  devPreviewLabel: {
-    color: colors.buttonText,
-    fontSize: 13,
-    fontWeight: "600",
-    lineHeight: 16,
   },
 });

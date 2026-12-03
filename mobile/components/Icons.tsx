@@ -3,6 +3,7 @@ import { colors } from "../theme";
 
 const cameraSrc = require("../assets/icon-camera.png");
 const gallerySrc = require("../assets/icon-gallery.png");
+const newChatSrc = require("../assets/icon-new-chat.png");
 
 export function BackIcon() {
   return (
@@ -12,13 +13,9 @@ export function BackIcon() {
   );
 }
 
-export function MoreIcon() {
+export function NewChatIcon() {
   return (
-    <View style={styles.more}>
-      <View style={styles.dot} />
-      <View style={styles.dot} />
-      <View style={styles.dot} />
-    </View>
+    <Image source={newChatSrc} style={styles.newChat} accessibilityIgnoresInvertColors />
   );
 }
 
@@ -72,19 +69,9 @@ const styles = StyleSheet.create({
     borderRadius: 1,
     transform: [{ rotate: "45deg" }],
   },
-  more: {
+  newChat: {
     width: 24,
     height: 24,
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "center",
-    gap: 3,
-  },
-  dot: {
-    width: 4,
-    height: 4,
-    borderRadius: 2,
-    backgroundColor: colors.headerIcon,
   },
   add: {
     width: 24,

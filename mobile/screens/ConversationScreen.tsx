@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type ElementRef } from "react";
 import {
   Image,
+  Keyboard,
   Platform,
   Pressable,
   ScrollView,
@@ -12,9 +13,10 @@ import {
 import { BlurView } from "expo-blur";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import Composer from "../components/Composer";
-import { BackIcon, MoreIcon } from "../components/Icons";
+import { BackIcon, NewChatIcon } from "../components/Icons";
 import ImageViewer from "../components/ImageViewer";
 import Loader from "../components/Loader";
+import NewChatDrawer from "../components/NewChatDrawer";
 import RecommendationCard from "../components/RecommendationCard";
 import { colors, radius, space } from "../theme";
 import { bindWebGlass, webGlassColors, webGlassStyle } from "../webGlass";
@@ -80,6 +82,7 @@ type ConversationScreenProps = {
   onChangeMeal: () => void;
   onToggleRecipe: (messageId: string) => void;
   onBack: () => void;
+  onNewChat: () => void;
 };
 
 export default function ConversationScreen({
@@ -92,10 +95,12 @@ export default function ConversationScreen({
   onChangeMeal,
   onToggleRecipe,
   onBack,
+  onNewChat,
 }: ConversationScreenProps) {
   const insets = useSafeAreaInsets();
   const threadRef = useRef<ElementRef<typeof ScrollView>>(null);
   const [viewerUri, setViewerUri] = useState<string | null>(null);
+  const [newChatOpen, setNewChatOpen] = useState(false);
   const [headerHeight, setHeaderHeight] = useState(0);
   const [composerHeight, setComposerHeight] = useState(0);
   const unansweredChipId = latestUnansweredChipId(messages);
@@ -227,15 +232,19 @@ export default function ConversationScreen({
               <BackIcon />
             </Pressable>
             <Pressable
-              accessibilityLabel="More"
+              accessibilityLabel="New chat"
               hitSlop={HEADER_BUTTON_HIT_SLOP}
+              onPress={() => {
+                Keyboard.dismiss();
+                setNewChatOpen(true);
+              }}
               style={({ pressed }) => [
                 styles.headerButton,
                 Platform.OS === "web" ? styles.webHeaderButton : null,
                 pressed && styles.headerPressed,
               ]}
             >
-              <MoreIcon />
+              <NewChatIcon />
             </Pressable>
           </View>
         </View>
@@ -254,6 +263,11 @@ export default function ConversationScreen({
         />
       </View>
       <ImageViewer uri={viewerUri} onClose={() => setViewerUri(null)} />
+      <NewChatDrawer
+        visible={newChatOpen}
+        onCancel={() => setNewChatOpen(false)}
+        onConfirm={onNewChat}
+      />
     </View>
   );
 }
