@@ -12,11 +12,13 @@ import {
   View,
   type LayoutChangeEvent,
   type TextInputContentSizeChangeEvent,
+  type ViewStyle,
 } from "react-native";
 import { BlurView } from "expo-blur";
 import * as ImagePicker from "expo-image-picker";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { colors, fonts, radius, space } from "../theme";
+import { webContentColumn } from "../webContent";
 import { bindWebGlass, supportsBackdropBlur, webGlassColors, webGlassStyle } from "../webGlass";
 import { track } from "../conversation/analytics";
 import { MAX_CHAT_IMAGES } from "../types";
@@ -42,7 +44,7 @@ const PICKER_OPTIONS: ImagePicker.ImagePickerOptions = {
 type ComposerProps = {
   value: string;
   onChange: (value: string) => void;
-  onSubmit: (value: string, imageUris?: string[]) => void;
+  onSubmit: (value: string, imageUris?: string[]) => boolean | void;
   placeholder?: string;
   tray?: boolean;
   reserveBottomSafeArea?: boolean;
@@ -53,7 +55,18 @@ function clampedTextHeight(height: number) {
   return Math.min(Math.max(Math.ceil(height), LINE_HEIGHT), MAX_TEXT_HEIGHT);
 }
 
+function bindBarBackdrop(node: unknown, filter: string) {
+  if (Platform.OS !== "web" || !node || !supportsBackdropBlur()) return;
+  const element = node as HTMLElement;
+  element.style.backdropFilter = filter;
+  element.style.setProperty("-webkit-backdrop-filter", filter);
+}
+
 function BarGlass() {
+  // Shared glass adds saturate(180%), which turns the welcome peach into a hard-edged band.
+  // Web keeps the 10px blur and drops only that extra saturation.
+  const barFilter = Platform.OS === "web" ? `blur(${BAR_BLUR_INTENSITY}px)` : null;
+
   return (
     <>
       {Platform.OS === "ios" ? (
@@ -64,11 +77,14 @@ function BarGlass() {
           style={styles.barGlass}
         />
       ) : null}
-      {Platform.OS === "web" && supportsBackdropBlur() ? (
+      {barFilter && supportsBackdropBlur() ? (
         <View
           pointerEvents="none"
-          ref={(node) => bindWebGlass(node, BAR_BLUR_INTENSITY)}
-          style={[styles.barGlass, webGlassStyle(BAR_BLUR_INTENSITY, "rgba(255,255,255,0)")]}
+          ref={(node) => bindBarBackdrop(node, barFilter)}
+          style={[
+            styles.barGlass,
+            { backgroundColor: "rgba(255,255,255,0)", backdropFilter: barFilter } as ViewStyle,
+          ]}
         />
       ) : null}
       <View pointerEvents="none" style={[styles.barGlass, styles.barGradient]} />
@@ -77,6 +93,10 @@ function BarGlass() {
 }
 
 function ComposerGlass() {
+  const clip =
+    Platform.OS === "web"
+      ? ({ clipPath: `inset(0 round ${radius.md}px)` } as ViewStyle)
+      : null;
   return (
     <>
       {Platform.OS === "ios" ? (
@@ -90,7 +110,7 @@ function ComposerGlass() {
       <View
         pointerEvents="none"
         ref={(node) => bindWebGlass(node, GLASS_BLUR_INTENSITY)}
-        style={[styles.glassFill, webGlassStyle(GLASS_BLUR_INTENSITY, webGlassColors.composer)]}
+        style={[styles.glassFill, clip, webGlassStyle(GLASS_BLUR_INTENSITY, webGlassColors.composer)]}
       />
     </>
   );
@@ -225,7 +245,8 @@ export default function Composer({
 
   function handleSubmit() {
     if (!canSend) return;
-    onSubmit(value, imageUris);
+    const accepted = onSubmit(value, imageUris);
+    if (accepted === false) return;
     setImageUris([]);
   }
 
@@ -496,6 +517,7 @@ export default function Composer({
           style={[styles.screenDismiss, Platform.OS === "web" ? styles.webDismiss : null]}
         />
       ) : null}
+      <View style={[styles.barContent, webContentColumn]}>
       <View style={[styles.composerWrap, Platform.OS === "web" ? styles.webHitTarget : null]}>
         {menuOpen ? (
           <View style={[styles.menu, Platform.OS === "web" ? styles.webMenu : null]}>
@@ -589,6 +611,7 @@ export default function Composer({
       {keyboardVisible ? null : (
         <Text style={styles.disclaimer}>{DISCLAIMER}</Text>
       )}
+      </View>
     </View>
   );
 }
@@ -596,9 +619,13 @@ export default function Composer({
 const styles = StyleSheet.create({
   bar: {
     paddingTop: space[12],
-    paddingHorizontal: space[16],
     overflow: "visible",
     zIndex: 2,
+    pointerEvents: "box-none",
+  },
+  barContent: {
+    width: "100%",
+    paddingHorizontal: space[16],
     pointerEvents: "box-none",
   },
   barGlass: {
@@ -615,15 +642,15 @@ const styles = StyleSheet.create({
     marginTop: space[8],
     paddingHorizontal: space[8],
     textAlign: "center",
-    color: colors.contentSecondary,
+    color: colors.contentTertiary,
     fontFamily: fonts.nunito,
     fontSize: 12,
     lineHeight: 16,
   },
   screenDismiss: {
     position: "absolute",
-    left: -space[16],
-    right: -space[16],
+    left: 0,
+    right: 0,
     bottom: "100%",
     height: 8000,
     zIndex: 1,
@@ -685,6 +712,7 @@ const styles = StyleSheet.create({
     marginTop: -1,
   },
   composerShadow: {
+    borderRadius: radius.md,
     shadowColor: "#000",
     shadowOffset: { width: 4, height: 4 },
     shadowOpacity: 0.04,
@@ -708,20 +736,22 @@ const styles = StyleSheet.create({
   },
   glassBlur: {
     position: "absolute",
-    top: 0,
-    right: 0,
-    bottom: 0,
-    left: 0,
+    top: -1,
+    right: -1,
+    bottom: -1,
+    left: -1,
     borderRadius: radius.md,
+    overflow: "hidden",
   },
   glassFill: {
     position: "absolute",
-    top: 0,
-    right: 0,
-    bottom: 0,
-    left: 0,
+    top: -1,
+    right: -1,
+    bottom: -1,
+    left: -1,
     backgroundColor: colors.composerGlass,
     borderRadius: radius.md,
+    overflow: "hidden",
   },
   composerExpanded: {
     flexDirection: "column",

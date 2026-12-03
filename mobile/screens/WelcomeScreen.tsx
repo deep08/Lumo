@@ -18,6 +18,7 @@ import BrandBackdrop from "../components/BrandBackdrop";
 import Composer from "../components/Composer";
 import { track } from "../conversation/analytics";
 import { colors, fonts, radius } from "../theme";
+import { webContentColumn } from "../webContent";
 
 const mascot = require("../assets/mascot-splash.png");
 
@@ -46,7 +47,7 @@ const suggestions = [
 type WelcomeScreenProps = {
   draft: string;
   onDraftChange: (value: string) => void;
-  onSend: (value: string, imageUris?: string[], source?: "text" | "shortcut") => void;
+  onSend: (value: string, imageUris?: string[], source?: "text" | "shortcut") => boolean | void;
 };
 
 function overlapFromEvent(windowHeight: number, event: KeyboardEvent) {
@@ -61,6 +62,44 @@ const webFrameStyle = {
   left: 0,
   overflow: "hidden",
 } as unknown as ViewStyle;
+
+function SuggestionButton({
+  label,
+  icon,
+  onPress,
+}: {
+  label: string;
+  icon: (typeof suggestions)[number]["icon"];
+  onPress: () => void;
+}) {
+  const [hovered, setHovered] = useState(false);
+  const contentColor = colors.contentSecondary;
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={label}
+      onPress={onPress}
+      onHoverIn={() => setHovered(true)}
+      onHoverOut={() => setHovered(false)}
+      style={({ pressed }) => [
+        styles.suggestion,
+        Platform.OS === "web" ? styles.webSuggestion : null,
+        pressed || (Platform.OS === "web" && hovered) ? styles.suggestionActive : null,
+      ]}
+    >
+      <View style={styles.iconWrap}>
+        <Image
+          source={icon}
+          style={styles.icon}
+          resizeMode="contain"
+          tintColor={contentColor}
+          accessibilityIgnoresInvertColors
+        />
+      </View>
+      <Text style={[styles.suggestionLabel, { color: contentColor }]}>{label}</Text>
+    </Pressable>
+  );
+}
 
 function markWelcomeHero(role: "slot" | "content") {
   return (node: unknown) => {
@@ -123,7 +162,11 @@ export default function WelcomeScreen({ draft, onDraftChange, onSend }: WelcomeS
       >
         <ScrollView
           style={[styles.scroll, Platform.OS === "web" && styles.webColumn]}
-          contentContainerStyle={[styles.scrollContent, Platform.OS === "web" && styles.webScrollContent]}
+          contentContainerStyle={[
+            styles.scrollContent,
+            Platform.OS === "web" && styles.webScrollContent,
+            webContentColumn,
+          ]}
           keyboardDismissMode={Platform.OS === "ios" ? "interactive" : "on-drag"}
           keyboardShouldPersistTaps="handled"
           alwaysBounceVertical
@@ -148,26 +191,15 @@ export default function WelcomeScreen({ draft, onDraftChange, onSend }: WelcomeS
             </View>
             <View style={[styles.suggestions, Platform.OS === "web" && styles.webSuggestions]}>
               {suggestions.map((suggestion) => (
-                <Pressable
+                <SuggestionButton
                   key={suggestion.id}
-                  accessibilityRole="button"
-                  accessibilityLabel={suggestion.label}
+                  label={suggestion.label}
+                  icon={suggestion.icon}
                   onPress={() => {
                     track("shortcut_selected", { shortcut: suggestion.id });
                     onSend(suggestion.label, undefined, "shortcut");
                   }}
-                  style={({ pressed }) => [styles.suggestion, pressed && styles.suggestionPressed]}
-                >
-                  <View style={styles.iconWrap}>
-                    <Image
-                      source={suggestion.icon}
-                      style={styles.icon}
-                      resizeMode="contain"
-                      accessibilityIgnoresInvertColors
-                    />
-                  </View>
-                  <Text style={styles.suggestionLabel}>{suggestion.label}</Text>
-                </Pressable>
+                />
               ))}
             </View>
           </SafeAreaView>
@@ -262,7 +294,7 @@ const styles = StyleSheet.create({
   },
   suggestions: {
     paddingHorizontal: 16,
-    paddingVertical: 12,
+    paddingTop: 12,
     gap: 4,
   },
   suggestion: {
@@ -272,8 +304,11 @@ const styles = StyleSheet.create({
     height: 40,
     borderRadius: radius.sm,
   },
-  suggestionPressed: {
-    opacity: 0.7,
+  webSuggestion: {
+    cursor: "pointer",
+  } as ViewStyle,
+  suggestionActive: {
+    backgroundColor: colors.surfaceElevated,
   },
   iconWrap: {
     width: 40,
@@ -287,7 +322,7 @@ const styles = StyleSheet.create({
   },
   suggestionLabel: {
     flex: 1,
-    color: colors.contentPrimary,
+    color: colors.contentSecondary,
     fontFamily: fonts.nunito,
     fontSize: 16,
     lineHeight: 20,
@@ -306,7 +341,7 @@ const heroBody = (
     />
     <View style={styles.copy}>
       <Text style={styles.title}>Hi there! I’m Lumo</Text>
-      <Text style={styles.support}>What would you like help with?</Text>
+      <Text style={styles.support}>Let's make healthy eating a little easier.</Text>
     </View>
   </>
 );

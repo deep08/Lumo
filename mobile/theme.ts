@@ -25,6 +25,8 @@ export const colors = {
   glassBorder: "rgba(255, 255, 255, 0.4)",
   headerGlass: "rgba(255, 255, 255, 0.6)",
   headerButton: "rgba(242, 241, 241, 0.3)",
+  headerButtonHover: "#f2f2f2",
+  headerButtonPressed: "#e5e5e5",
   headerIcon: "#3A3A39",
   sendArrow: "#fff9f5",
   borderSubtle: "#e7e1dd",

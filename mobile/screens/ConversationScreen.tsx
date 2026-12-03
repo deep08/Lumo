@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ElementRef } from "react";
+import { useEffect, useRef, useState, type ElementRef, type ReactNode } from "react";
 import {
   Image,
   Keyboard,
@@ -9,6 +9,7 @@ import {
   Text,
   View,
   type LayoutChangeEvent,
+  type ViewStyle,
 } from "react-native";
 import { BlurView } from "expo-blur";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -19,6 +20,7 @@ import Loader from "../components/Loader";
 import NewChatDrawer from "../components/NewChatDrawer";
 import RecommendationCard from "../components/RecommendationCard";
 import { colors, radius, space } from "../theme";
+import { webContentColumn } from "../webContent";
 import { bindWebGlass, webGlassColors, webGlassStyle } from "../webGlass";
 import { ChatMessage, ConversationPhase, messageImageUris } from "../types";
 
@@ -46,6 +48,47 @@ function HeaderGlass() {
         style={[styles.headerGlassFill, webGlassStyle(HEADER_BLUR_INTENSITY, webGlassColors.header)]}
       />
     </>
+  );
+}
+
+function focusFromKeyboard(target: unknown) {
+  if (Platform.OS !== "web" || target == null || typeof target !== "object") return false;
+  const node = target as { matches?: (selector: string) => boolean };
+  return Boolean(node.matches?.(":focus-visible"));
+}
+
+function HeaderIconButton({
+  label,
+  onPress,
+  children,
+}: {
+  label: string;
+  onPress: () => void;
+  children: ReactNode;
+}) {
+  const [hovered, setHovered] = useState(false);
+  const [focused, setFocused] = useState(false);
+
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={label}
+      hitSlop={HEADER_BUTTON_HIT_SLOP}
+      onPress={onPress}
+      onHoverIn={() => setHovered(true)}
+      onHoverOut={() => setHovered(false)}
+      onFocus={(event) => setFocused(focusFromKeyboard(event.target))}
+      onBlur={() => setFocused(false)}
+      style={({ pressed }) => [
+        styles.headerButton,
+        Platform.OS === "web" ? styles.webHeaderButton : null,
+        Platform.OS === "web" && hovered && !pressed ? styles.headerHover : null,
+        pressed ? styles.headerPressed : null,
+        Platform.OS === "web" && focused ? styles.headerFocused : null,
+      ]}
+    >
+      {children}
+    </Pressable>
   );
 }
 
@@ -77,7 +120,7 @@ type ConversationScreenProps = {
   phase: ConversationPhase;
   draft: string;
   onDraftChange: (value: string) => void;
-  onSend: (value: string, imageUris?: string[]) => void;
+  onSend: (value: string, imageUris?: string[]) => boolean | void;
   onChip: (label: string) => void;
   onChangeMeal: () => void;
   onShareMeal: (messageId: string) => void;
@@ -134,8 +177,9 @@ export default function ConversationScreen({
         style={styles.thread}
         contentContainerStyle={[
           styles.threadContent,
+          webContentColumn,
           { paddingTop: threadTopPad },
-          composerHeight > 0 ? { paddingBottom: composerHeight } : null,
+          composerHeight > 0 ? { paddingBottom: composerHeight + space[12] } : null,
         ]}
         keyboardDismissMode={Platform.OS === "ios" ? "interactive" : "on-drag"}
         keyboardShouldPersistTaps="handled"
@@ -219,37 +263,24 @@ export default function ConversationScreen({
         onLayout={handleHeaderLayout}
         style={styles.headerDock}
       >
+        <View style={[styles.dockFrame, webContentColumn]}>
         <HeaderGlass />
         <View pointerEvents="box-none" style={{ paddingTop: insets.top }}>
           <View style={styles.header}>
-            <Pressable
-              accessibilityLabel="Back"
-              hitSlop={HEADER_BUTTON_HIT_SLOP}
-              onPress={onBack}
-              style={({ pressed }) => [
-                styles.headerButton,
-                Platform.OS === "web" ? styles.webHeaderButton : null,
-                pressed && styles.headerPressed,
-              ]}
-            >
+            <HeaderIconButton label="Back" onPress={onBack}>
               <BackIcon />
-            </Pressable>
-            <Pressable
-              accessibilityLabel="New chat"
-              hitSlop={HEADER_BUTTON_HIT_SLOP}
+            </HeaderIconButton>
+            <HeaderIconButton
+              label="New chat"
               onPress={() => {
                 Keyboard.dismiss();
                 setNewChatOpen(true);
               }}
-              style={({ pressed }) => [
-                styles.headerButton,
-                Platform.OS === "web" ? styles.webHeaderButton : null,
-                pressed && styles.headerPressed,
-              ]}
             >
               <NewChatIcon />
-            </Pressable>
+            </HeaderIconButton>
           </View>
+        </View>
         </View>
       </View>
       <View
@@ -287,6 +318,9 @@ const styles = StyleSheet.create({
     right: 0,
     zIndex: 2,
   },
+  dockFrame: {
+    width: "100%",
+  },
   headerGlassBlur: {
     position: "absolute",
     top: 0,
@@ -318,12 +352,21 @@ const styles = StyleSheet.create({
     backgroundColor: colors.headerButton,
     overflow: "hidden",
   },
+  headerHover: {
+    backgroundColor: colors.headerButtonHover,
+  },
   headerPressed: {
-    backgroundColor: "rgba(242, 241, 241, 0.55)",
+    backgroundColor: colors.headerButtonPressed,
   },
   webHeaderButton: {
-    backgroundColor: webGlassColors.headerButton,
-  },
+    cursor: "pointer",
+  } as ViewStyle,
+  headerFocused: {
+    outlineStyle: "solid",
+    outlineWidth: 2,
+    outlineColor: colors.contentPrimary,
+    outlineOffset: 2,
+  } as ViewStyle,
   thread: {
     flex: 1,
   },
