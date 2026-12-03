@@ -16,8 +16,8 @@ import {
 import { BlurView } from "expo-blur";
 import * as ImagePicker from "expo-image-picker";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { colors, radius, space } from "../theme";
-import { bindWebGlass, webGlassColors, webGlassStyle } from "../webGlass";
+import { colors, fonts, radius, space } from "../theme";
+import { bindWebGlass, supportsBackdropBlur, webGlassColors, webGlassStyle } from "../webGlass";
 import { MAX_CHAT_IMAGES } from "../types";
 import { AddIcon, CameraIcon, GalleryIcon, SendIcon } from "./Icons";
 
@@ -27,6 +27,8 @@ const CONTENT_PAD_Y = space[4];
 const MAX_TEXT_HEIGHT = MAX_CONTENT_HEIGHT - CONTENT_PAD_Y * 2;
 const GLASS_BLUR_INTENSITY = 24;
 const MENU_GLASS_BLUR_INTENSITY = 20;
+const BAR_BLUR_INTENSITY = 10;
+const DISCLAIMER = "Lumo can make mistakes. Double-check important advice.";
 const PICKER_DELAY = 300;
 const IMAGE_LIMIT_MESSAGE = "You can attach up to 5 photos.";
 const PICKER_OPTIONS: ImagePicker.ImagePickerOptions = {
@@ -48,6 +50,29 @@ type ComposerProps = {
 
 function clampedTextHeight(height: number) {
   return Math.min(Math.max(Math.ceil(height), LINE_HEIGHT), MAX_TEXT_HEIGHT);
+}
+
+function BarGlass() {
+  return (
+    <>
+      {Platform.OS === "ios" ? (
+        <BlurView
+          pointerEvents="none"
+          tint="light"
+          intensity={BAR_BLUR_INTENSITY}
+          style={styles.barGlass}
+        />
+      ) : null}
+      {Platform.OS === "web" && supportsBackdropBlur() ? (
+        <View
+          pointerEvents="none"
+          ref={(node) => bindWebGlass(node, BAR_BLUR_INTENSITY)}
+          style={[styles.barGlass, webGlassStyle(BAR_BLUR_INTENSITY, "rgba(255,255,255,0)")]}
+        />
+      ) : null}
+      <View pointerEvents="none" style={[styles.barGlass, styles.barGradient]} />
+    </>
+  );
 }
 
 function ComposerGlass() {
@@ -136,9 +161,16 @@ export default function Composer({
         setMenuOpen(true);
       },
     );
+    const viewport = Platform.OS === "web" ? window.visualViewport : null;
+    function syncWebKeyboard() {
+      if (!viewport) return;
+      setKeyboardVisible(window.innerHeight - viewport.height > 80);
+    }
+    viewport?.addEventListener("resize", syncWebKeyboard);
     return () => {
       show.remove();
       hide.remove();
+      viewport?.removeEventListener("resize", syncWebKeyboard);
     };
   }, []);
 
@@ -446,6 +478,7 @@ export default function Composer({
         Platform.OS === "web" ? styles.webHitTarget : null,
       ]}
     >
+      <BarGlass />
       {menuOpen ? (
         <Pressable
           accessibilityLabel="Dismiss menu"
@@ -543,6 +576,9 @@ export default function Composer({
           </View>
         </View>
       </View>
+      {keyboardVisible ? null : (
+        <Text style={styles.disclaimer}>{DISCLAIMER}</Text>
+      )}
     </View>
   );
 }
@@ -554,6 +590,25 @@ const styles = StyleSheet.create({
     overflow: "visible",
     zIndex: 2,
     pointerEvents: "box-none",
+  },
+  barGlass: {
+    position: "absolute",
+    top: 0,
+    right: 0,
+    bottom: 0,
+    left: 0,
+  },
+  barGradient: {
+    backgroundImage: "linear-gradient(to bottom, rgba(255,255,255,0), rgba(255,255,255,0.06))",
+  },
+  disclaimer: {
+    marginTop: space[8],
+    paddingHorizontal: space[8],
+    textAlign: "center",
+    color: colors.contentSecondary,
+    fontFamily: fonts.nunito,
+    fontSize: 12,
+    lineHeight: 16,
   },
   screenDismiss: {
     position: "absolute",
