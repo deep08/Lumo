@@ -1,5 +1,5 @@
 import { useFonts } from "expo-font";
-import { Image, Pressable, StyleSheet, Text, View } from "react-native";
+import { Image, Platform, Pressable, StyleSheet, Text, View, type ViewStyle } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import BrandBackdrop from "../components/BrandBackdrop";
 import { colors, fonts, radius } from "../theme";
@@ -8,9 +8,10 @@ const mascot = require("../assets/mascot-splash.png");
 
 type FirstWelcomeScreenProps = {
   onGetStarted: () => void;
+  onOpenPrivacy: () => void;
 };
 
-export default function FirstWelcomeScreen({ onGetStarted }: FirstWelcomeScreenProps) {
+export default function FirstWelcomeScreen({ onGetStarted, onOpenPrivacy }: FirstWelcomeScreenProps) {
   const [fontsLoaded, fontError] = useFonts({
     [fonts.loraSemiBold]: require("../assets/fonts/Lora-SemiBold.ttf"),
     [fonts.nunito]: require("../assets/fonts/NunitoSans-Regular.ttf"),
@@ -47,6 +48,19 @@ export default function FirstWelcomeScreen({ onGetStarted }: FirstWelcomeScreenP
               style={({ pressed }) => [styles.button, pressed && styles.buttonPressed]}
             >
               <Text style={styles.buttonLabel}>Get started</Text>
+            </Pressable>
+            <Pressable
+              accessibilityRole="link"
+              accessibilityLabel="Privacy notice"
+              hitSlop={{ top: 8, bottom: 20, left: 16, right: 16 }}
+              onPress={onOpenPrivacy}
+              style={({ pressed }) => [
+                styles.privacyLink,
+                Platform.OS === "web" ? styles.privacyWeb : null,
+                pressed && styles.privacyPressed,
+              ]}
+            >
+              <Text style={styles.privacyLabel}>Privacy notice</Text>
             </Pressable>
           </View>
         </View>
@@ -93,6 +107,7 @@ const styles = StyleSheet.create({
   },
   support: {
     width: "100%",
+    maxWidth: 280,
     color: colors.contentSecondary,
     fontFamily: fonts.nunito,
     fontSize: 16,
@@ -127,5 +142,26 @@ const styles = StyleSheet.create({
     fontSize: 16,
     lineHeight: 24,
     letterSpacing: 0,
+  },
+  privacyLink: {
+    marginTop: 12,
+    minHeight: 44,
+    alignSelf: "stretch",
+    alignItems: "center",
+    justifyContent: "flex-start",
+  },
+  privacyWeb: {
+    cursor: "pointer",
+  } as ViewStyle,
+  privacyPressed: {
+    opacity: 0.7,
+  },
+  privacyLabel: {
+    color: colors.contentSecondary,
+    fontFamily: fonts.nunito,
+    fontSize: 12,
+    lineHeight: 16,
+    textAlign: "center",
+    textDecorationLine: "underline",
   },
 });

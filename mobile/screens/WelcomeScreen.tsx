@@ -29,7 +29,7 @@ const WELCOME_HERO_STYLE_ID = "lumo-welcome-hero";
 const suggestions = [
   {
     id: "decide",
-    label: "Help me decide what to eat.",
+    label: "Help me decide what to eat",
     icon: require("../assets/icon-eat-meal.png"),
   },
   {

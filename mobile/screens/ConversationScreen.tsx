@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ElementRef, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ElementRef } from "react";
 import {
   Image,
   Keyboard,
@@ -9,11 +9,11 @@ import {
   Text,
   View,
   type LayoutChangeEvent,
-  type ViewStyle,
 } from "react-native";
 import { BlurView } from "expo-blur";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import Composer from "../components/Composer";
+import HeaderIconButton from "../components/HeaderIconButton";
 import { BackIcon, NewChatIcon } from "../components/Icons";
 import ImageViewer from "../components/ImageViewer";
 import Loader from "../components/Loader";
@@ -26,7 +26,6 @@ import { ChatMessage, ConversationPhase, messageImageUris } from "../types";
 
 const HEADER_BLUR_INTENSITY = 20;
 const HEADER_ROW_HEIGHT = 52;
-const HEADER_BUTTON_HIT_SLOP = 4;
 
 const CHANGE_MEAL_CHIP = /^change meal$/i;
 const COMPLETE_MEAL_CHIP = /^make it a complete meal$/i;
@@ -48,47 +47,6 @@ function HeaderGlass() {
         style={[styles.headerGlassFill, webGlassStyle(HEADER_BLUR_INTENSITY, webGlassColors.header)]}
       />
     </>
-  );
-}
-
-function focusFromKeyboard(target: unknown) {
-  if (Platform.OS !== "web" || target == null || typeof target !== "object") return false;
-  const node = target as { matches?: (selector: string) => boolean };
-  return Boolean(node.matches?.(":focus-visible"));
-}
-
-function HeaderIconButton({
-  label,
-  onPress,
-  children,
-}: {
-  label: string;
-  onPress: () => void;
-  children: ReactNode;
-}) {
-  const [hovered, setHovered] = useState(false);
-  const [focused, setFocused] = useState(false);
-
-  return (
-    <Pressable
-      accessibilityRole="button"
-      accessibilityLabel={label}
-      hitSlop={HEADER_BUTTON_HIT_SLOP}
-      onPress={onPress}
-      onHoverIn={() => setHovered(true)}
-      onHoverOut={() => setHovered(false)}
-      onFocus={(event) => setFocused(focusFromKeyboard(event.target))}
-      onBlur={() => setFocused(false)}
-      style={({ pressed }) => [
-        styles.headerButton,
-        Platform.OS === "web" ? styles.webHeaderButton : null,
-        Platform.OS === "web" && hovered && !pressed ? styles.headerHover : null,
-        pressed ? styles.headerPressed : null,
-        Platform.OS === "web" && focused ? styles.headerFocused : null,
-      ]}
-    >
-      {children}
-    </Pressable>
   );
 }
 
@@ -343,30 +301,6 @@ const styles = StyleSheet.create({
     height: HEADER_ROW_HEIGHT,
     padding: space[8],
   },
-  headerButton: {
-    width: 36,
-    height: 36,
-    alignItems: "center",
-    justifyContent: "center",
-    borderRadius: 20,
-    backgroundColor: colors.headerButton,
-    overflow: "hidden",
-  },
-  headerHover: {
-    backgroundColor: colors.headerButtonHover,
-  },
-  headerPressed: {
-    backgroundColor: colors.headerButtonPressed,
-  },
-  webHeaderButton: {
-    cursor: "pointer",
-  } as ViewStyle,
-  headerFocused: {
-    outlineStyle: "solid",
-    outlineWidth: 2,
-    outlineColor: colors.contentPrimary,
-    outlineOffset: 2,
-  } as ViewStyle,
   thread: {
     flex: 1,
   },

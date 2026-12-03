@@ -16,8 +16,10 @@ import {
 } from "./conversation/analyticsEvents";
 import { ChatLimitError, ERROR_TEXT, requestReply } from "./conversation/api";
 import { chatLimitMessage, type ChatLimitDetails } from "./conversation/rateLimit";
+import { currentPathIsPrivacy, isPrivacyPath } from "./privacyPath";
 import ConversationScreen from "./screens/ConversationScreen";
 import FirstWelcomeScreen from "./screens/FirstWelcomeScreen";
+import PrivacyScreen from "./screens/PrivacyScreen";
 import SplashScreen from "./screens/SplashScreen";
 import WelcomeScreen from "./screens/WelcomeScreen";
 import { colors, fonts } from "./theme";
@@ -26,7 +28,12 @@ import { readWelcomeComplete, writeWelcomeComplete } from "./welcomeCompletion";
 
 const SPLASH_MS = 1600;
 
-type AppView = "splash" | "firstWelcome" | "welcome" | "conversation";
+type AppView = "splash" | "firstWelcome" | "welcome" | "conversation" | "privacy";
+type PrivacyOrigin = "onboarding" | "direct";
+
+function openedPrivacyDirectly() {
+  return Platform.OS === "web" && currentPathIsPrivacy();
+}
 
 function screenAfterSplash(welcomeComplete: boolean): AppView {
   return welcomeComplete ? "welcome" : "firstWelcome";
@@ -120,8 +127,11 @@ export default function App() {
     [fonts.nunito]: require("./assets/fonts/NunitoSans-Regular.ttf"),
     [fonts.nunitoMedium]: require("./assets/fonts/NunitoSans-Medium.ttf"),
   });
-  const [view, setView] = useState<AppView>("splash");
+  const [view, setView] = useState<AppView>(openedPrivacyDirectly() ? "privacy" : "splash");
   const [welcomeComplete, setWelcomeComplete] = useState<boolean | null>(null);
+  const privacyOriginRef = useRef<PrivacyOrigin>("direct");
+  const welcomeCompleteRef = useRef(welcomeComplete);
+  welcomeCompleteRef.current = welcomeComplete;
   const finishingWelcome = useRef(false);
   const sessionTracked = useRef(false);
   const [conversation, setConversation] = useState<ConversationState>({
@@ -221,6 +231,52 @@ export default function App() {
     sessionTracked.current = true;
     track("session_started");
   }, [view]);
+
+  useEffect(() => {
+    if (Platform.OS !== "web") return undefined;
+    document.title = view === "privacy" ? "Privacy notice · LumoStep" : "Lumo";
+  }, [view]);
+
+  useEffect(() => {
+    if (Platform.OS !== "web") return undefined;
+    function onPopState() {
+      const onPrivacy = isPrivacyPath(window.location.pathname);
+      if (onPrivacy) {
+        privacyOriginRef.current = "direct";
+        setView("privacy");
+        return;
+      }
+      setView((current) => {
+        if (current !== "privacy") return current;
+        const fromOnboarding = privacyOriginRef.current === "onboarding";
+        privacyOriginRef.current = "direct";
+        return fromOnboarding ? "firstWelcome" : screenAfterSplash(welcomeCompleteRef.current === true);
+      });
+    }
+    window.addEventListener("popstate", onPopState);
+    return () => window.removeEventListener("popstate", onPopState);
+  }, []);
+
+  function openPrivacyNotice() {
+    privacyOriginRef.current = "onboarding";
+    if (Platform.OS === "web") {
+      window.history.pushState({ screen: "privacy" }, "", "/privacy");
+    }
+    setView("privacy");
+  }
+
+  function closePrivacy() {
+    const fromOnboarding = privacyOriginRef.current === "onboarding";
+    if (fromOnboarding && Platform.OS === "web") {
+      window.history.back();
+      return;
+    }
+    privacyOriginRef.current = "direct";
+    if (Platform.OS === "web") {
+      window.history.replaceState({}, "", "/");
+    }
+    setView(fromOnboarding ? "firstWelcome" : screenAfterSplash(welcomeCompleteRef.current === true));
+  }
 
   function finishFirstWelcome() {
     if (finishingWelcome.current) return;
@@ -418,7 +474,9 @@ export default function App() {
           {view === "splash" ? (
             fontsLoaded || fontError ? <SplashScreen /> : <View style={styles.screen} />
           ) : view === "firstWelcome" ? (
-            <FirstWelcomeScreen onGetStarted={finishFirstWelcome} />
+            <FirstWelcomeScreen onGetStarted={finishFirstWelcome} onOpenPrivacy={openPrivacyNotice} />
+          ) : view === "privacy" ? (
+            <PrivacyScreen onBack={closePrivacy} />
           ) : view === "welcome" ? (
             <WelcomeScreen
               draft={draft}
