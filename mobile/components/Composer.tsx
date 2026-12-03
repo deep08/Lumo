@@ -18,6 +18,7 @@ import * as ImagePicker from "expo-image-picker";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { colors, fonts, radius, space } from "../theme";
 import { bindWebGlass, supportsBackdropBlur, webGlassColors, webGlassStyle } from "../webGlass";
+import { track } from "../conversation/analytics";
 import { MAX_CHAT_IMAGES } from "../types";
 import { AddIcon, CameraIcon, GalleryIcon, SendIcon } from "./Icons";
 
@@ -133,6 +134,8 @@ export default function Composer({
   const [keyboardVisible, setKeyboardVisible] = useState(Keyboard.isVisible());
   const [menuOpen, setMenuOpen] = useState(false);
   const [imageUris, setImageUris] = useState<string[]>([]);
+  const imageCountRef = useRef(0);
+  imageCountRef.current = imageUris.length;
   const [expanded, setExpanded] = useState(false);
   const [measureWidth, setMeasureWidth] = useState(0);
   const [expandedTextWidth, setExpandedTextWidth] = useState(0);
@@ -324,19 +327,26 @@ export default function Composer({
     Alert.alert(IMAGE_LIMIT_MESSAGE);
   }
 
-  async function applyPickerResult(result: ImagePicker.ImagePickerResult) {
+  async function applyPickerResult(
+    result: ImagePicker.ImagePickerResult,
+    source: "camera" | "library",
+  ) {
     if (result.canceled) return;
     const picked = (result.assets ?? []).map((asset) => asset.uri).filter(Boolean);
     if (!picked.length) return;
+    const room = MAX_CHAT_IMAGES - imageCountRef.current;
+    if (room <= 0) {
+      showImageLimit();
+      return;
+    }
+    const accepted = picked.slice(0, room);
+    if (picked.length > room) showImageLimit();
     setImageUris((current) => {
-      const room = MAX_CHAT_IMAGES - current.length;
-      if (room <= 0) {
-        showImageLimit();
-        return current;
-      }
-      if (picked.length > room) showImageLimit();
-      return [...current, ...picked.slice(0, room)];
+      const space = MAX_CHAT_IMAGES - current.length;
+      if (space <= 0) return current;
+      return [...current, ...accepted.slice(0, space)];
     });
+    track("photo_attached", { source, accepted_count: accepted.length });
   }
 
   async function openCamera() {
@@ -351,7 +361,7 @@ export default function Composer({
         ...PICKER_OPTIONS,
         allowsMultipleSelection: false,
       });
-      await applyPickerResult(result);
+      await applyPickerResult(result, "camera");
     } catch {
       return;
     }
@@ -371,7 +381,7 @@ export default function Composer({
         allowsMultipleSelection: true,
         selectionLimit: remaining,
       });
-      await applyPickerResult(result);
+      await applyPickerResult(result, "library");
     } catch {
       return;
     }

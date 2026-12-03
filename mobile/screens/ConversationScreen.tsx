@@ -80,6 +80,7 @@ type ConversationScreenProps = {
   onSend: (value: string, imageUris?: string[]) => void;
   onChip: (label: string) => void;
   onChangeMeal: () => void;
+  onShareMeal: (messageId: string) => void;
   onToggleRecipe: (messageId: string) => void;
   onBack: () => void;
   onNewChat: () => void;
@@ -93,6 +94,7 @@ export default function ConversationScreen({
   onSend,
   onChip,
   onChangeMeal,
+  onShareMeal,
   onToggleRecipe,
   onBack,
   onNewChat,
@@ -190,6 +192,7 @@ export default function ConversationScreen({
                   recipeOpen={Boolean(message.recipeOpen)}
                   onToggleRecipe={() => onToggleRecipe(message.id)}
                   onChangeMeal={onChangeMeal}
+                  onShare={() => onShareMeal(message.id)}
                 />
               ) : null}
               {chips.length ? (

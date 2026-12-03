@@ -12,6 +12,7 @@ type RecommendationCardProps = {
   recipeOpen: boolean;
   onToggleRecipe: () => void;
   onChangeMeal: () => void;
+  onShare: () => void;
 };
 
 function shareMessageFor(meal: MealCard) {
@@ -124,6 +125,7 @@ export default function RecommendationCard({
   recipeOpen,
   onToggleRecipe,
   onChangeMeal,
+  onShare,
 }: RecommendationCardProps) {
   const recipe = meal.recipe;
   const hasRecipe = Boolean(recipe?.ingredients.length && recipe?.steps.length);
@@ -200,7 +202,10 @@ export default function RecommendationCard({
         <Pressable
           accessibilityRole="button"
           accessibilityLabel="Share"
-          onPress={() => shareMeal(meal)}
+          onPress={() => {
+            onShare();
+            shareMeal(meal);
+          }}
           style={({ pressed }) => [styles.button, styles.buttonPrimary, pressed && styles.buttonPrimaryPressed]}
         >
           <Text style={styles.buttonPrimaryLabel}>Share</Text>

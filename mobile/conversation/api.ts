@@ -1,16 +1,16 @@
-import { NativeModules, Platform } from "react-native";
 import { ChatMessage, EntryMode, MAX_CHAT_IMAGES, MealCard, MealRecipe, messageImageUris } from "../types";
+import { analyticsRequestHeaders } from "./analytics";
+import { apiBaseUrl } from "./apiBase";
 import { getDeviceToken } from "./deviceToken";
-import { devApiHostname, isDevRuntime, resolveApiBaseUrl } from "./apiUrl";
 
 const ERROR_TEXT = "I couldn’t reach Lumo just now. Send that again.";
 
-export class ChatLimitError extends Error {}
-
-type SourceCodeModule = {
-  scriptURL?: string;
-  getConstants?: () => { scriptURL?: string };
-};
+export class ChatLimitError extends Error {
+  constructor(message?: string) {
+    super(message);
+    this.name = "ChatLimitError";
+  }
+}
 
 type ChatReply = {
   text: string;
@@ -18,35 +18,7 @@ type ChatReply = {
   meal: MealCard | null;
 };
 
-function metroHostname(): string | null {
-  const source = NativeModules.SourceCode as SourceCodeModule | undefined;
-  const scriptURL = source?.scriptURL ?? source?.getConstants?.()?.scriptURL;
-  if (!scriptURL) return null;
-  try {
-    const { hostname } = new URL(scriptURL);
-    if (hostname && hostname !== "localhost" && hostname !== "127.0.0.1") {
-      return hostname;
-    }
-  } catch {
-    return null;
-  }
-  return null;
-}
-
-function pageHostname(): string | null {
-  if (Platform.OS !== "web" || typeof window === "undefined") return null;
-  return window.location.hostname;
-}
-
-export function apiBaseUrl(): string {
-  return resolveApiBaseUrl({
-    envUrl: process.env.EXPO_PUBLIC_API_URL,
-    metroHost: devApiHostname(metroHostname(), pageHostname()),
-    isDev: isDevRuntime(),
-  });
-}
-
-export { ERROR_TEXT };
+export { apiBaseUrl, ERROR_TEXT };
 
 function diagnose(stage: string, error: unknown) {
   if (typeof __DEV__ === "undefined" || !__DEV__) return;
@@ -194,6 +166,7 @@ export async function requestReply({
       headers: {
         "Content-Type": "application/json",
         Authorization: `Bearer ${deviceToken}`,
+        ...analyticsRequestHeaders(),
       },
       body: JSON.stringify({
         entry,

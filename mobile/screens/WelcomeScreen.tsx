@@ -16,6 +16,7 @@ import {
 import { SafeAreaView, useSafeAreaInsets } from "react-native-safe-area-context";
 import BrandBackdrop from "../components/BrandBackdrop";
 import Composer from "../components/Composer";
+import { track } from "../conversation/analytics";
 import { colors, fonts, radius } from "../theme";
 
 const mascot = require("../assets/mascot-splash.png");
@@ -45,7 +46,7 @@ const suggestions = [
 type WelcomeScreenProps = {
   draft: string;
   onDraftChange: (value: string) => void;
-  onSend: (value: string, imageUris?: string[]) => void;
+  onSend: (value: string, imageUris?: string[], source?: "text" | "shortcut") => void;
 };
 
 function overlapFromEvent(windowHeight: number, event: KeyboardEvent) {
@@ -151,7 +152,10 @@ export default function WelcomeScreen({ draft, onDraftChange, onSend }: WelcomeS
                   key={suggestion.id}
                   accessibilityRole="button"
                   accessibilityLabel={suggestion.label}
-                  onPress={() => onSend(suggestion.label)}
+                  onPress={() => {
+                    track("shortcut_selected", { shortcut: suggestion.id });
+                    onSend(suggestion.label, undefined, "shortcut");
+                  }}
                   style={({ pressed }) => [styles.suggestion, pressed && styles.suggestionPressed]}
                 >
                   <View style={styles.iconWrap}>

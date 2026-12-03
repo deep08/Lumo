@@ -4,13 +4,23 @@ import { useFonts } from "expo-font";
 import { StatusBar } from "expo-status-bar";
 import { SafeAreaProvider } from "react-native-safe-area-context";
 import BrandBackdrop from "./components/BrandBackdrop";
+import { track } from "./conversation/analytics";
+import {
+  clientFailureReason,
+  mealHasRecipe,
+  mealTypeName,
+  messageSentProperties,
+  newChatProperties,
+  requestIncludedPhoto,
+  responseReceivedProperties,
+} from "./conversation/analyticsEvents";
 import { ChatLimitError, ERROR_TEXT, requestReply } from "./conversation/api";
 import ConversationScreen from "./screens/ConversationScreen";
 import FirstWelcomeScreen from "./screens/FirstWelcomeScreen";
 import SplashScreen from "./screens/SplashScreen";
 import WelcomeScreen from "./screens/WelcomeScreen";
 import { colors, fonts } from "./theme";
-import { ChatMessage, ConversationState, EntryMode, MAX_CHAT_IMAGES } from "./types";
+import { ChatMessage, ConversationState, EntryMode, MAX_CHAT_IMAGES, messageImageUris } from "./types";
 import { readWelcomeComplete, writeWelcomeComplete } from "./welcomeCompletion";
 
 const SPLASH_MS = 1600;
@@ -78,6 +88,14 @@ function toggleRecipe(state: ConversationState, messageId: string): Conversation
   };
 }
 
+function latestMealType(messages: ChatMessage[]) {
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    const mealType = mealTypeName(messages[index].meal?.type);
+    if (mealType) return mealType;
+  }
+  return null;
+}
+
 function withChipSelected(messages: ChatMessage[], label: string) {
   let marked = false;
   return [...messages]
@@ -104,6 +122,7 @@ export default function App() {
   const [view, setView] = useState<AppView>("splash");
   const [welcomeComplete, setWelcomeComplete] = useState<boolean | null>(null);
   const finishingWelcome = useRef(false);
+  const sessionTracked = useRef(false);
   const [conversation, setConversation] = useState<ConversationState>({
     phase: "ready",
     entry: null,
@@ -161,6 +180,13 @@ export default function App() {
     return () => clearTimeout(timer);
   }, [fontsLoaded, fontError, welcomeComplete]);
 
+  useEffect(() => {
+    if (view === "splash") return;
+    if (sessionTracked.current) return;
+    sessionTracked.current = true;
+    track("session_started");
+  }, [view]);
+
   function finishFirstWelcome() {
     if (finishingWelcome.current) return;
     finishingWelcome.current = true;
@@ -177,6 +203,13 @@ export default function App() {
     const requestId = requestRef.current + 1;
     requestRef.current = requestId;
     submittingRef.current = true;
+    const startedAt = Date.now();
+    const hasPhoto = requestIncludedPhoto(
+      messages.map((message) => ({
+        role: message.role,
+        imageCount: messageImageUris(message).length,
+      })),
+    );
     const loading: ConversationState = {
       phase: "loading",
       entry,
@@ -186,6 +219,17 @@ export default function App() {
     requestReply({ entry, messages })
       .then((reply) => {
         if (requestRef.current !== requestId) return;
+        const mealType = mealTypeName(reply.meal?.type);
+        track(
+          "ai_response_received",
+          responseReceivedProperties(startedAt, Date.now(), hasPhoto, Boolean(mealType)),
+        );
+        if (reply.meal && mealType) {
+          track("meal_recommendation_displayed", {
+            meal_type: mealType,
+            has_recipe: mealHasRecipe(reply.meal),
+          });
+        }
         commitConversation({
           phase: "ready",
           entry,
@@ -194,6 +238,7 @@ export default function App() {
       })
       .catch((error: unknown) => {
         if (requestRef.current !== requestId) return;
+        track("ai_response_failed", { source: "client", reason: clientFailureReason(error) });
         const text = error instanceof ChatLimitError ? error.message : ERROR_TEXT;
         commitConversation({
           phase: "ready",
@@ -206,12 +251,22 @@ export default function App() {
       });
   }
 
-  function sendMessage(text: string, imageUris: string[] = []) {
+  function sendMessage(text: string, imageUris: string[] = [], source: "text" | "shortcut" = "text") {
     const trimmed = text.trim();
     const images = imageUris.filter(Boolean).slice(0, MAX_CHAT_IMAGES);
     const current = conversationRef.current;
     if (!trimmed && !images.length) return;
     if (!beginSubmit()) return;
+    track(
+      "message_sent",
+      messageSentProperties({
+        input: source,
+        hasPhoto: images.length > 0,
+        photoCount: images.length,
+        textLength: trimmed.length,
+        fromWelcome: view === "welcome",
+      }),
+    );
     setDraft("");
     setView("conversation");
     const nextUser = userMessage(trimmed, images);
@@ -222,10 +277,22 @@ export default function App() {
 
   function chooseChip(label: string) {
     const current = conversationRef.current;
-    if (!label.trim()) return;
+    const trimmed = label.trim();
+    if (!trimmed) return;
     if (!beginSubmit()) return;
-    const messages = withChipSelected(spokenMessages(current.messages), label);
-    ask(current.entry, [...messages, userMessage(label)]);
+    track(
+      "message_sent",
+      messageSentProperties({
+        input: "chip",
+        hasPhoto: false,
+        photoCount: 0,
+        textLength: trimmed.length,
+        fromWelcome: false,
+        chipLabel: trimmed,
+      }),
+    );
+    const messages = withChipSelected(spokenMessages(current.messages), trimmed);
+    ask(current.entry, [...messages, userMessage(trimmed)]);
   }
 
   function changeMeal() {
@@ -233,14 +300,41 @@ export default function App() {
     const messages = spokenMessages(current.messages);
     if (!messages.some((message) => message.meal)) return;
     if (!beginSubmit()) return;
+    const mealType = latestMealType(messages);
+    if (mealType) track("change_meal_clicked", { meal_type: mealType });
+    track(
+      "message_sent",
+      messageSentProperties({
+        input: "change_meal",
+        hasPhoto: false,
+        photoCount: 0,
+        textLength: "Change meal".length,
+        fromWelcome: false,
+      }),
+    );
     ask(current.entry, [...messages, userMessage("Change meal")]);
   }
 
   function toggleMessageRecipe(messageId: string) {
-    commitConversation(toggleRecipe(conversationRef.current, messageId));
+    const current = conversationRef.current;
+    const message = current.messages.find((item) => item.id === messageId);
+    const mealType = mealTypeName(message?.meal?.type);
+    if (message && mealType && !message.recipeOpen) {
+      track("recipe_opened", { meal_type: mealType });
+    }
+    commitConversation(toggleRecipe(current, messageId));
+  }
+
+  function shareRecommendation(messageId: string) {
+    const message = conversationRef.current.messages.find((item) => item.id === messageId);
+    const mealType = mealTypeName(message?.meal?.type);
+    if (!mealType) return;
+    track("share_clicked", { meal_type: mealType });
   }
 
   function startNewChat() {
+    const turns = spokenMessages(conversationRef.current.messages).length;
+    track("new_chat_started", newChatProperties(turns));
     requestRef.current += 1;
     submittingRef.current = false;
     setDraft("");
@@ -285,6 +379,7 @@ export default function App() {
               onSend={sendMessage}
               onChip={chooseChip}
               onChangeMeal={changeMeal}
+              onShareMeal={shareRecommendation}
               onToggleRecipe={toggleMessageRecipe}
               onBack={() => setView("welcome")}
               onNewChat={startNewChat}

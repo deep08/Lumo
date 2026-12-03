@@ -11,8 +11,9 @@ import os
 import re
 import threading
 import time
+import uuid
 from collections import deque
-from datetime import datetime, date, timezone
+from datetime import datetime, date, timedelta, timezone
 from supabase import create_client
 
 def load_local_env(path=None):
@@ -2964,15 +2965,337 @@ def is_allowed_chat_origin(origin):
     return local_origins_allowed() and is_local_web_origin(origin)
 
 
+PUBLIC_API_PATHS = {"/api/chat", "/api/events"}
+PUBLIC_API_CORS_HEADERS = "Content-Type, Authorization, X-Lumo-Session, X-Lumo-Platform"
+MAX_ANALYTICS_BYTES = 2048
+ANALYTICS_UUID = re.compile(
+    r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+)
+ANALYTICS_REPORT_TZ = timezone(timedelta(hours=5, minutes=30))
+CLIENT_FAILURE_REASONS = {"network", "rate_limit", "photo_read", "api_error"}
+SERVER_FAILURE_REASONS = {"rate_limit", "photo_rejected", "invalid_message", "model"}
+ANALYTICS_BODY_FIELDS = {
+    "event_id",
+    "session_id",
+    "event_name",
+    "occurred_at",
+    "platform",
+    "properties",
+}
+
+
+def _analytics_enum(*values):
+    allowed = set(values)
+
+    def check(value):
+        if not isinstance(value, str) or value not in allowed:
+            return None
+        return value
+
+    return check
+
+
+def _analytics_bool(value):
+    if isinstance(value, bool):
+        return value
+    return None
+
+
+def _analytics_int(low, high):
+    def check(value):
+        if isinstance(value, bool) or not isinstance(value, int):
+            return None
+        if value < low or value > high:
+            return None
+        return value
+
+    return check
+
+
+ANALYTICS_SPECS = {
+    "session_started": {"required": {}, "optional": {}},
+    "shortcut_selected": {
+        "required": {"shortcut": _analytics_enum("decide", "healthier", "ingredients")},
+        "optional": {},
+    },
+    "message_sent": {
+        "required": {
+            "input": _analytics_enum("text", "shortcut", "chip", "change_meal"),
+            "has_photo": _analytics_bool,
+            "photo_count": _analytics_int(0, 5),
+            "text_length": _analytics_enum("none", "short", "medium", "long"),
+            "from_welcome": _analytics_bool,
+        },
+        "optional": {
+            "chip": _analytics_enum("breakfast", "lunch", "dinner", "snack", "complete_meal"),
+        },
+    },
+    "photo_attached": {
+        "required": {
+            "source": _analytics_enum("camera", "library"),
+            "accepted_count": _analytics_int(1, 5),
+        },
+        "optional": {},
+    },
+    "meal_recommendation_displayed": {
+        "required": {
+            "meal_type": _analytics_enum("improvement", "complete_meal"),
+            "has_recipe": _analytics_bool,
+        },
+        "optional": {},
+    },
+    "change_meal_clicked": {
+        "required": {"meal_type": _analytics_enum("improvement", "complete_meal")},
+        "optional": {},
+    },
+    "recipe_opened": {
+        "required": {"meal_type": _analytics_enum("improvement", "complete_meal")},
+        "optional": {},
+    },
+    "share_clicked": {
+        "required": {"meal_type": _analytics_enum("improvement", "complete_meal")},
+        "optional": {},
+    },
+    "new_chat_started": {
+        "required": {
+            "had_messages": _analytics_bool,
+            "turn_count": _analytics_int(0, 200),
+        },
+        "optional": {},
+    },
+    "ai_response_received": {
+        "required": {
+            "duration_ms": _analytics_int(0, 180000),
+            "has_photo": _analytics_bool,
+            "has_recommendation": _analytics_bool,
+        },
+        "optional": {},
+    },
+    "ai_response_failed": {
+        "required": {
+            "source": _analytics_enum("client"),
+            "reason": _analytics_enum(*sorted(CLIENT_FAILURE_REASONS)),
+        },
+        "optional": {},
+    },
+}
+
+analytics_rate_limiter = ChatRateLimiter(
+    device_limits=((60, 60), (86400, 800)),
+    ip_limits=((60, 120), (86400, 2000)),
+    global_limits=((86400, 5000),),
+)
+
+
+def kolkata_day_start(now):
+    if now.tzinfo is None:
+        now = now.replace(tzinfo=timezone.utc)
+    local = now.astimezone(ANALYTICS_REPORT_TZ)
+    start = datetime(local.year, local.month, local.day, tzinfo=ANALYTICS_REPORT_TZ)
+    return start.astimezone(timezone.utc)
+
+
+def analytics_session_flags(earliest_prior, now):
+    if earliest_prior is None:
+        return {"first_visit": True, "returning": False}
+    if earliest_prior.tzinfo is None:
+        earliest_prior = earliest_prior.replace(tzinfo=timezone.utc)
+    returning = earliest_prior < kolkata_day_start(now)
+    return {"first_visit": False, "returning": returning}
+
+
+def parse_analytics_timestamp(value):
+    if isinstance(value, datetime):
+        parsed = value
+    elif isinstance(value, str) and len(value) <= 40:
+        try:
+            parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        except ValueError:
+            return None
+    else:
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed.astimezone(timezone.utc)
+
+
+def session_flags_for_device(token_hash, now=None):
+    now = datetime.now(timezone.utc) if now is None else now
+    try:
+        result = (
+            get_supabase()
+            .table("product_events")
+            .select("received_at")
+            .eq("token_hash", token_hash)
+            .eq("event_name", "session_started")
+            .order("received_at")
+            .limit(1)
+            .execute()
+        )
+    except Exception:
+        print("analytics session flags unavailable")
+        return {}
+    rows = result.data or []
+    if not rows:
+        return analytics_session_flags(None, now)
+    earliest = parse_analytics_timestamp(rows[0].get("received_at"))
+    if earliest is None:
+        return {}
+    return analytics_session_flags(earliest, now)
+
+
+def clean_analytics_properties(event_name, raw):
+    if raw is None:
+        raw = {}
+    if not isinstance(raw, dict):
+        return None
+    spec = ANALYTICS_SPECS[event_name]
+    allowed = set(spec["required"]) | set(spec["optional"])
+    if any(key not in allowed for key in raw):
+        return None
+    cleaned = {}
+    for key, check in spec["required"].items():
+        if key not in raw:
+            return None
+        value = check(raw[key])
+        if value is None:
+            return None
+        cleaned[key] = value
+    for key, check in spec["optional"].items():
+        if key not in raw:
+            continue
+        value = check(raw[key])
+        if value is None:
+            return None
+        cleaned[key] = value
+    if event_name == "message_sent" and cleaned["has_photo"] != (cleaned["photo_count"] > 0):
+        return None
+    return cleaned
+
+
+def build_analytics_record(payload, token_hash, now):
+    if not isinstance(payload, dict) or any(key not in ANALYTICS_BODY_FIELDS for key in payload):
+        return None
+    event_name = payload.get("event_name")
+    if not isinstance(event_name, str) or event_name not in ANALYTICS_SPECS:
+        return None
+    event_id = payload.get("event_id")
+    session_id = payload.get("session_id")
+    if not isinstance(event_id, str) or not isinstance(session_id, str):
+        return None
+    event_id = event_id.strip().lower()
+    session_id = session_id.strip().lower()
+    if ANALYTICS_UUID.fullmatch(event_id) is None or ANALYTICS_UUID.fullmatch(session_id) is None:
+        return None
+    platform = payload.get("platform")
+    if not isinstance(platform, str):
+        return None
+    platform = platform.strip().lower()
+    if platform not in {"ios", "android", "web"}:
+        return None
+    occurred = parse_analytics_timestamp(payload.get("occurred_at"))
+    if occurred is None:
+        return None
+    if abs((occurred - now).total_seconds()) > 86400:
+        occurred = now
+    properties = clean_analytics_properties(event_name, payload.get("properties"))
+    if properties is None:
+        return None
+    if event_name == "session_started":
+        try:
+            properties = session_flags_for_device(token_hash, now)
+        except Exception:
+            print("analytics session flags unavailable")
+            properties = {}
+        if not isinstance(properties, dict):
+            properties = {}
+    return {
+        "event_id": event_id,
+        "occurred_at": occurred.astimezone(timezone.utc).isoformat(),
+        "token_hash": token_hash,
+        "session_id": session_id,
+        "event_name": event_name,
+        "platform": platform,
+        "properties": properties,
+    }
+
+
+def insert_product_event(row):
+    get_supabase().table("product_events").insert(row).execute()
+
+
+def is_duplicate_event(error):
+    code = getattr(error, "code", None)
+    if code == "23505":
+        return True
+    text = str(error).lower()
+    return "23505" in text or "duplicate key" in text
+
+
+def persist_product_event(row):
+    try:
+        insert_product_event(row)
+    except Exception as error:
+        if is_duplicate_event(error):
+            return True
+        print(f"analytics write failed: {type(error).__name__}")
+        return False
+    return True
+
+
+def analytics_platform_header():
+    value = (request.headers.get("X-Lumo-Platform") or "").strip().lower()
+    if value in {"ios", "android", "web"}:
+        return value
+    return None
+
+
+def analytics_session_header():
+    value = (request.headers.get("X-Lumo-Session") or "").strip().lower()
+    if ANALYTICS_UUID.fullmatch(value):
+        return value
+    return None
+
+
+def server_failure_properties(reason):
+    if reason not in SERVER_FAILURE_REASONS:
+        return None
+    return {"source": "server", "reason": reason}
+
+
+def note_chat_failure(reason):
+    properties = server_failure_properties(reason)
+    if properties is None:
+        return
+    try:
+        token_hash = current_device_token_hash()
+        platform = analytics_platform_header()
+        session_id = analytics_session_header() or str(uuid.uuid4())
+    except Exception:
+        return
+    if not token_hash or not platform:
+        return
+    row = {
+        "event_id": str(uuid.uuid4()),
+        "occurred_at": datetime.now(timezone.utc).isoformat(),
+        "token_hash": token_hash,
+        "session_id": session_id,
+        "event_name": "ai_response_failed",
+        "platform": platform,
+        "properties": properties,
+    }
+    threading.Thread(target=persist_product_event, args=(row,), daemon=True).start()
+
+
 def apply_local_web_cors(response):
-    if request.path != "/api/chat":
+    if request.path not in PUBLIC_API_PATHS:
         return response
     origin = request.headers.get("Origin") or ""
     if not is_allowed_chat_origin(origin):
         return response
     response.headers["Access-Control-Allow-Origin"] = origin
     response.headers["Vary"] = "Origin"
-    response.headers["Access-Control-Allow-Headers"] = "Content-Type, Authorization"
+    response.headers["Access-Control-Allow-Headers"] = PUBLIC_API_CORS_HEADERS
     response.headers["Access-Control-Allow-Methods"] = "POST, OPTIONS"
     return response
 
@@ -3000,11 +3323,14 @@ def api_chat():
     try:
         messages = normalize_chat_messages(payload.get("messages"))
     except ChatImageError:
+        note_chat_failure("photo_rejected")
         return jsonify({"error": "That photo could not be used."}), 400
     history = recent_model_turns(messages)
     if not history:
+        note_chat_failure("invalid_message")
         return jsonify({"error": "A user message is required."}), 400
     if not chat_rate_limiter.allow(chat_client_ip(), g.device_token_hash):
+        note_chat_failure("rate_limit")
         return jsonify({"error": CHAT_RATE_LIMIT_ERROR}), 429
     stored_memory = get_user_memory() if g.device_token_hash else None
     memory_ready = bool(g.device_token_hash) and stored_memory is not None
@@ -3030,11 +3356,38 @@ def api_chat():
         secret = os.environ.get("ANTHROPIC_API_KEY") or ""
         detail = str(error).replace(secret, "[redacted]") if secret else str(error)
         print(f"Web chat error: {type(error).__name__}: {detail[:200]}")
+        note_chat_failure("model")
         return jsonify({"error": "Lumo could not reply."}), 502
     memory_update = reply.pop("memory", None)
     if memory_ready:
         save_parsed_memory(stored_memory, memory_update)
     return jsonify(reply)
+
+
+@app.route("/api/events", methods=["POST", "OPTIONS"])
+def api_events():
+    if request.method == "OPTIONS":
+        origin = request.headers.get("Origin") or ""
+        if not is_allowed_chat_origin(origin):
+            return jsonify({"error": "Origin is not allowed."}), 403
+        return "", 204
+    raw = request.get_data(cache=True) or b""
+    if len(raw) > MAX_ANALYTICS_BYTES:
+        return jsonify({"error": "invalid_event"}), 400
+    try:
+        token_hash = parse_device_token_hash(request.headers.get("Authorization"))
+    except ValueError:
+        return jsonify({"error": "A valid device token is required."}), 401
+    if not token_hash:
+        return jsonify({"error": "A valid device token is required."}), 401
+    if not analytics_rate_limiter.allow(chat_client_ip(), token_hash):
+        return "", 204
+    row = build_analytics_record(request.get_json(silent=True), token_hash, datetime.now(timezone.utc))
+    if row is None:
+        return jsonify({"error": "invalid_event"}), 400
+    if not persist_product_event(row):
+        return jsonify({"error": "analytics_unavailable"}), 500
+    return "", 204
 
 
 @app.route("/webhook", methods=["POST"])
