@@ -2,13 +2,17 @@ import { ChatMessage, EntryMode, MAX_CHAT_IMAGES, MealCard, MealRecipe, messageI
 import { analyticsRequestHeaders } from "./analytics";
 import { apiBaseUrl } from "./apiBase";
 import { getDeviceToken } from "./deviceToken";
+import { chatLimitFromPayload, chatLimitMessage, type ChatLimitDetails } from "./rateLimit";
 
 const ERROR_TEXT = "I couldn’t reach Lumo just now. Send that again.";
 
 export class ChatLimitError extends Error {
-  constructor(message?: string) {
+  readonly limit: ChatLimitDetails | null;
+
+  constructor(message?: string, limit: ChatLimitDetails | null = null) {
     super(message);
     this.name = "ChatLimitError";
+    this.limit = limit;
   }
 }
 
@@ -180,6 +184,7 @@ export async function requestReply({
 
   const data = (await response.json().catch(() => null)) as {
     error?: unknown;
+    limit?: unknown;
     text?: unknown;
     chips?: unknown;
     meal_card?: {
@@ -191,9 +196,13 @@ export async function requestReply({
     } | null;
   } | null;
   if (response.status === 429) {
+    const limit = chatLimitFromPayload(data?.limit);
     const serverMessage = typeof data?.error === "string" ? data.error.trim() : "";
     throw new ChatLimitError(
-      serverMessage || "Lumo needs a short rest. Please try again in a little while.",
+      limit
+        ? chatLimitMessage(limit)
+        : serverMessage || "Lumo needs a short rest. Please try again in a little while.",
+      limit,
     );
   }
   if (!response.ok || !data || typeof data.text !== "string" || !data.text.trim()) {

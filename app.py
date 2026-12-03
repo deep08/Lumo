@@ -7,6 +7,7 @@ import anthropic
 import base64
 import hashlib
 import json
+import math
 import os
 import re
 import threading
@@ -2908,6 +2909,9 @@ class ChatRateLimiter:
             self._events.clear()
 
     def allow(self, ip, token_hash, now=None):
+        return self.attempt(ip, token_hash, now) is None
+
+    def attempt(self, ip, token_hash, now=None):
         now = time.time() if now is None else now
         with self._lock:
             global_events = self._prune(("global", "all"), self.global_limits, now)
@@ -2915,17 +2919,24 @@ class ChatRateLimiter:
             device_events = None
             if token_hash:
                 device_events = self._prune(("device", token_hash), self.device_limits, now)
-            if self._blocked(global_events, self.global_limits, now):
-                return False
-            if self._blocked(ip_events, self.ip_limits, now):
-                return False
-            if device_events is not None and self._blocked(device_events, self.device_limits, now):
-                return False
+            blocks = []
+            for scope, events, limits in (
+                ("global", global_events, self.global_limits),
+                ("ip", ip_events, self.ip_limits),
+                ("device", device_events, self.device_limits),
+            ):
+                if events is None:
+                    continue
+                block = self._longest_block(events, limits, now)
+                if block:
+                    blocks.append({"scope": scope, **block})
+            if blocks:
+                return self._public_block(blocks)
             global_events.append(now)
             ip_events.append(now)
             if device_events is not None:
                 device_events.append(now)
-            return True
+            return None
 
     def _prune(self, key, limits, now):
         window = max(seconds for seconds, _maximum in limits)
@@ -2936,12 +2947,32 @@ class ChatRateLimiter:
         return events
 
     @staticmethod
-    def _blocked(events, limits, now):
+    def _longest_block(events, limits, now):
+        chosen = None
         for seconds, maximum in limits:
-            count = sum(1 for stamp in events if now - seconds < stamp <= now)
-            if count >= maximum:
-                return True
-        return False
+            stamps = [stamp for stamp in events if now - seconds < stamp <= now]
+            if len(stamps) < maximum:
+                continue
+            retry_after = min(stamps) + seconds - now
+            if chosen is None or retry_after > chosen["retry_after"]:
+                chosen = {"window_seconds": seconds, "retry_after": retry_after}
+        return chosen
+
+    @staticmethod
+    def _public_block(blocks):
+        retry_after = max(block["retry_after"] for block in blocks)
+        personal = [block for block in blocks if block["scope"] == "device"]
+        shared = [block for block in blocks if block["scope"] != "device"]
+        personal_wait = max((block["retry_after"] for block in personal), default=-1)
+        shared_wait = max((block["retry_after"] for block in shared), default=-1)
+        chosen_blocks = shared if shared and shared_wait >= personal_wait else personal
+        chosen = max(chosen_blocks, key=lambda block: block["retry_after"])
+        window = "hourly" if chosen["window_seconds"] <= 3600 else "daily"
+        return {
+            "scope": chosen["scope"],
+            "window": window,
+            "retry_after_seconds": max(1, math.ceil(retry_after)),
+        }
 
 
 chat_rate_limiter = ChatRateLimiter()
@@ -3329,9 +3360,10 @@ def api_chat():
     if not history:
         note_chat_failure("invalid_message")
         return jsonify({"error": "A user message is required."}), 400
-    if not chat_rate_limiter.allow(chat_client_ip(), g.device_token_hash):
+    limit = chat_rate_limiter.attempt(chat_client_ip(), g.device_token_hash)
+    if limit is not None:
         note_chat_failure("rate_limit")
-        return jsonify({"error": CHAT_RATE_LIMIT_ERROR}), 429
+        return jsonify({"error": CHAT_RATE_LIMIT_ERROR, "limit": limit}), 429
     stored_memory = get_user_memory() if g.device_token_hash else None
     memory_ready = bool(g.device_token_hash) and stored_memory is not None
     has_photo = latest_user_has_image(history)

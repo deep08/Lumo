@@ -15,6 +15,7 @@ import {
   responseReceivedProperties,
 } from "./conversation/analyticsEvents";
 import { ChatLimitError, ERROR_TEXT, requestReply } from "./conversation/api";
+import { chatLimitMessage, type ChatLimitDetails } from "./conversation/rateLimit";
 import ConversationScreen from "./screens/ConversationScreen";
 import FirstWelcomeScreen from "./screens/FirstWelcomeScreen";
 import SplashScreen from "./screens/SplashScreen";
@@ -132,7 +133,41 @@ export default function App() {
   const conversationRef = useRef(conversation);
   const requestRef = useRef(0);
   const submittingRef = useRef(false);
+  const rateLimitRef = useRef<{ until: number; limit: ChatLimitDetails } | null>(null);
   conversationRef.current = conversation;
+
+  function activeRateLimit(now = Date.now()) {
+    const current = rateLimitRef.current;
+    if (!current) return null;
+    if (now >= current.until) {
+      rateLimitRef.current = null;
+      return null;
+    }
+    return current;
+  }
+
+  function rememberRateLimit(limit: ChatLimitDetails) {
+    const seconds = Math.max(1, Math.ceil(limit.retryAfterSeconds));
+    rateLimitRef.current = {
+      until: Date.now() + seconds * 1000,
+      limit: { ...limit, retryAfterSeconds: seconds },
+    };
+  }
+
+  function showRateLimit(active: { until: number; limit: ChatLimitDetails }) {
+    if (conversationRef.current.phase === "loading") return;
+    const remaining = Math.max(1, Math.ceil((active.until - Date.now()) / 1000));
+    const text = chatLimitMessage({ ...active.limit, retryAfterSeconds: remaining });
+    const current = conversationRef.current;
+    const last = current.messages[current.messages.length - 1];
+    const messages = last?.limitNotice
+      ? current.messages.map((message, index) =>
+          index === current.messages.length - 1 ? { ...message, text } : message,
+        )
+      : [...current.messages, { ...assistantMessage(text), limitNotice: true }];
+    commitConversation({ phase: "ready", entry: current.entry, messages });
+    setView("conversation");
+  }
 
   function beginSubmit() {
     if (submittingRef.current || conversationRef.current.phase === "loading") return false;
@@ -237,13 +272,17 @@ export default function App() {
         });
       })
       .catch((error: unknown) => {
+        if (error instanceof ChatLimitError && error.limit) rememberRateLimit(error.limit);
         if (requestRef.current !== requestId) return;
         track("ai_response_failed", { source: "client", reason: clientFailureReason(error) });
-        const text = error instanceof ChatLimitError ? error.message : ERROR_TEXT;
+        const limited = error instanceof ChatLimitError;
+        const text = limited ? error.message : ERROR_TEXT;
+        const notice = assistantMessage(text);
+        if (limited) notice.limitNotice = true;
         commitConversation({
           phase: "ready",
           entry,
-          messages: [...messages, assistantMessage(text)],
+          messages: [...messages, notice],
         });
       })
       .finally(() => {
@@ -255,8 +294,13 @@ export default function App() {
     const trimmed = text.trim();
     const images = imageUris.filter(Boolean).slice(0, MAX_CHAT_IMAGES);
     const current = conversationRef.current;
-    if (!trimmed && !images.length) return;
-    if (!beginSubmit()) return;
+    if (!trimmed && !images.length) return false;
+    const blocked = activeRateLimit();
+    if (blocked) {
+      showRateLimit(blocked);
+      return false;
+    }
+    if (!beginSubmit()) return false;
     track(
       "message_sent",
       messageSentProperties({
@@ -273,9 +317,15 @@ export default function App() {
     const history =
       view === "welcome" ? [nextUser] : [...spokenMessages(current.messages), nextUser];
     ask(view === "welcome" ? null : current.entry, history);
+    return true;
   }
 
   function chooseChip(label: string) {
+    const blocked = activeRateLimit();
+    if (blocked) {
+      showRateLimit(blocked);
+      return;
+    }
     const current = conversationRef.current;
     const trimmed = label.trim();
     if (!trimmed) return;
@@ -296,6 +346,11 @@ export default function App() {
   }
 
   function changeMeal() {
+    const blocked = activeRateLimit();
+    if (blocked) {
+      showRateLimit(blocked);
+      return;
+    }
     const current = conversationRef.current;
     const messages = spokenMessages(current.messages);
     if (!messages.some((message) => message.meal)) return;

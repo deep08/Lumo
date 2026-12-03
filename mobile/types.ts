@@ -32,6 +32,7 @@ export type ChatMessage = {
   chipSelected?: string;
   meal?: MealCard;
   recipeOpen?: boolean;
+  limitNotice?: boolean;
 };
 
 export function messageImageUris(message: ChatMessage): string[] {

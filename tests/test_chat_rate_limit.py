@@ -112,6 +112,129 @@ class ChatRateLimitTests(unittest.TestCase):
         self.assertEqual(limiter.ip_limits, ((3600, 13), (86400, 17)))
         self.assertEqual(limiter.global_limits, ((86400, 500),))
 
+    def test_default_thresholds_stay_unchanged(self):
+        names = [env_name for env_name, _default in app_module.CHAT_LIMIT_ENV.values()]
+        previous = {name: os.environ.get(name) for name in names}
+        for name in names:
+            os.environ.pop(name, None)
+        try:
+            limiter = ChatRateLimiter()
+        finally:
+            for name, value in previous.items():
+                if value is None:
+                    os.environ.pop(name, None)
+                else:
+                    os.environ[name] = value
+        self.assertEqual(limiter.device_limits, ((3600, 20), (86400, 60)))
+        self.assertEqual(limiter.ip_limits, ((3600, 60), (86400, 200)))
+        self.assertEqual(limiter.global_limits, ((86400, 500),))
+
+    def _use(self, **limits):
+        app_module.chat_rate_limiter = ChatRateLimiter(**limits)
+
+    def _post_at(self, now, token=None, forwarded=None):
+        with patch("app.time.time", return_value=now), patch(
+            "app.get_user_memory", return_value={}
+        ), patch("app.request_claude_reply", side_effect=_claude_reply) as claude:
+            response = self.post(token, forwarded)
+        return response, claude
+
+    def test_hourly_device_limit_reports_the_rolling_reset(self):
+        self._use(
+            device_limits=((3600, 1), (86400, 60)),
+            ip_limits=((3600, 60), (86400, 200)),
+            global_limits=((86400, 500),),
+        )
+        token = self.token()
+        start = 1_700_000_000
+        allowed, claude = self._post_at(start, token)
+        self.assertEqual(allowed.status_code, 200)
+        self.assertEqual(claude.call_count, 1)
+        denied, claude = self._post_at(start + 30, token)
+        self.assertEqual(denied.status_code, 429)
+        self.assertEqual(claude.call_count, 0)
+        self.assertEqual(denied.get_json()["error"], CHAT_RATE_LIMIT_ERROR)
+        self.assertEqual(
+            denied.get_json()["limit"],
+            {"scope": "device", "window": "hourly", "retry_after_seconds": 3570},
+        )
+        token_hash = app_module.parse_device_token_hash("Bearer " + token)
+        self.assertEqual(len(app_module.chat_rate_limiter._events[("device", token_hash)]), 1)
+        restored, claude = self._post_at(start + 3600, token)
+        self.assertEqual(restored.status_code, 200)
+        self.assertEqual(claude.call_count, 1)
+
+    def test_daily_device_limit_reports_the_rolling_reset(self):
+        self._use(
+            device_limits=((3600, 10), (86400, 1)),
+            ip_limits=((3600, 60), (86400, 200)),
+            global_limits=((86400, 500),),
+        )
+        token = self.token()
+        start = 1_700_000_000
+        allowed, _claude = self._post_at(start, token)
+        self.assertEqual(allowed.status_code, 200)
+        denied, claude = self._post_at(start + 4000, token)
+        self.assertEqual(denied.status_code, 429)
+        self.assertEqual(claude.call_count, 0)
+        self.assertEqual(
+            denied.get_json()["limit"],
+            {"scope": "device", "window": "daily", "retry_after_seconds": 82400},
+        )
+
+    def test_daily_window_governs_when_the_hourly_window_is_also_full(self):
+        self._use(
+            device_limits=((3600, 1), (86400, 1)),
+            ip_limits=((3600, 60), (86400, 200)),
+            global_limits=((86400, 500),),
+        )
+        token = self.token()
+        start = 1_700_000_000
+        self.assertEqual(self._post_at(start, token)[0].status_code, 200)
+        denied, claude = self._post_at(start + 30, token)
+        self.assertEqual(denied.status_code, 429)
+        self.assertEqual(claude.call_count, 0)
+        self.assertEqual(
+            denied.get_json()["limit"],
+            {"scope": "device", "window": "daily", "retry_after_seconds": 86370},
+        )
+
+    def test_ip_limit_is_not_reported_as_a_personal_limit(self):
+        self._use(
+            device_limits=((3600, 20), (86400, 60)),
+            ip_limits=((3600, 1), (86400, 200)),
+            global_limits=((86400, 500),),
+        )
+        token = self.token()
+        start = 1_700_000_000
+        self.assertEqual(self._post_at(start, token)[0].status_code, 200)
+        denied, claude = self._post_at(start + 15, token)
+        self.assertEqual(denied.status_code, 429)
+        self.assertEqual(claude.call_count, 0)
+        self.assertEqual(
+            denied.get_json()["limit"],
+            {"scope": "ip", "window": "hourly", "retry_after_seconds": 3585},
+        )
+
+    def test_global_limit_is_not_reported_as_a_personal_limit(self):
+        self._use(
+            device_limits=((3600, 20), (86400, 60)),
+            ip_limits=((3600, 60), (86400, 200)),
+            global_limits=((86400, 1),),
+        )
+        start = 1_700_000_000
+        self.assertEqual(
+            self._post_at(start, self.token(), "203.0.113.1")[0].status_code,
+            200,
+        )
+        denied, claude = self._post_at(start + 20, self.token(), "203.0.113.2")
+        self.assertEqual(denied.status_code, 429)
+        self.assertEqual(claude.call_count, 0)
+        self.assertEqual(
+            denied.get_json()["limit"],
+            {"scope": "global", "window": "daily", "retry_after_seconds": 86380},
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
