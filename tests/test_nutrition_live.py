@@ -367,7 +367,7 @@ class IntentLiveRegressions(unittest.TestCase):
                 "role": "assistant",
                 "content": json.dumps(
                     {
-                        "text": "What do you usually eat for breakfast, lunch, or dinner?",
+                        "text": "What would you like to make healthier?",
                         "chips": [],
                     }
                 ),
@@ -393,6 +393,79 @@ class IntentLiveRegressions(unittest.TestCase):
             _has_any(blob, ("what would you like", "how can i help", "what should we do")),
             "must proceed, not re-ask intent: " + blob,
         )
+
+
+@unittest.skipUnless(LIVE, "Set LUMO_LIVE_CLAUDE=1 to run live Claude evaluations")
+class ImproveJourneyOpenerLiveEvaluations(unittest.TestCase):
+    def test_journey_open_asks_what_to_make_healthier_even_with_memory(self):
+        reply, _ = _ask(
+            "Make my meals healthier",
+            memory={
+                "usual_breakfast": "poha",
+                "usual_lunch": "rajma chawal",
+            },
+        )
+        text = (reply.get("text") or "").strip().lower()
+        chips = reply.get("chips") or []
+        chip_labels = [str(chip).strip().lower() for chip in chips]
+        self.assertIn(
+            "what would you like to make healthier",
+            text,
+            "must ask the open-ended opener: " + (reply.get("text") or ""),
+        )
+        self.assertEqual(chips, [], "opener must stay open-ended: " + str(chips))
+        self.assertNotIn("meal_card", reply)
+        self.assertFalse(
+            any(label in ("breakfast", "lunch", "dinner") for label in chip_labels),
+            "must not force a meal slot: " + str(chips),
+        )
+        self.assertFalse(
+            _has_any(text, ("usual poha", "keep your poha", "your poha", "rajma")),
+            "must not pick a saved meal yet: " + (reply.get("text") or ""),
+        )
+
+    def test_named_dish_gets_one_improvement(self):
+        reply, _ = _ask(
+            "poha",
+            memory={"usual_lunch": "rajma chawal"},
+        )
+        blob = _blob(reply)
+        text = (reply.get("text") or "").lower()
+        self.assertIn("poha", blob)
+        self.assertFalse(
+            _has_any(text, ("what would you like to make healthier", "what do you usually eat")),
+            "named dish should skip the opener: " + (reply.get("text") or ""),
+        )
+        self.assertNotIn("rajma", blob)
+        if reply.get("meal_card"):
+            self.assertEqual(reply["meal_card"].get("type"), "improvement")
+
+    def test_named_meal_slot_uses_saved_usual_meal(self):
+        reply, _ = _ask(
+            "breakfast",
+            memory={"usual_breakfast": "poha"},
+        )
+        blob = _blob(reply)
+        text = (reply.get("text") or "").lower()
+        self.assertIn("poha", blob)
+        self.assertFalse(
+            _has_any(text, ("what would you like to make healthier", "what do you usually eat")),
+            "known usual breakfast should be used: " + (reply.get("text") or ""),
+        )
+        if reply.get("meal_card"):
+            self.assertEqual(reply["meal_card"].get("type"), "improvement")
+
+    def test_named_meal_slot_without_memory_asks_usual_meal(self):
+        reply, _ = _ask("lunch", memory={})
+        text = (reply.get("text") or "").lower()
+        chips = reply.get("chips") or []
+        self.assertTrue(
+            _has_any(text, ("what do you usually eat", "usually eat for lunch", "what do you eat for lunch")),
+            "unknown lunch should ask what they usually eat: " + (reply.get("text") or ""),
+        )
+        self.assertNotIn("meal_card", reply)
+        self.assertEqual(chips, [], "usual-meal follow-up stays open: " + str(chips))
+        self.assertNotIn("what would you like to make healthier", text)
 
 
 @unittest.skipUnless(LIVE, "Set LUMO_LIVE_CLAUDE=1 to run live Claude evaluations")

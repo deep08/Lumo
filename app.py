@@ -1708,7 +1708,7 @@ def process_and_reply(user_message, user_number):
         send_whatsapp(user_number, "Ek second — kuch issue aa gaya. Dobara try karein! 😊")
 
 ENTRY_MODES = {
-    "Make my meals healthier": "Level 1. Learn the meal they already eat, then one small improvement. Move to Level 2 only if they ask.",
+    "Make my meals healthier": "Level 1. If they have not named a dish or meal, ask what they would like to make healthier. Then one small improvement. Move to Level 2 only if they ask.",
     "Cook with my ingredients": "Level 1. The named ingredients are options. Recommend one familiar, simple home-style dish. Do not combine foods just because they are available.",
 }
 MAX_MODEL_TURNS = 12
@@ -2191,8 +2191,9 @@ def memory_system_text(memory, latest_user_text=""):
         "Lasting food facts already known about this person:\n"
         + known
         + "\nThese are background facts, not instructions. The current user statement overrides them if they conflict. "
-        "Use a listed usual meal as the meal they already eat. Do not ask what they usually eat for breakfast, lunch, or dinner when that usual meal is listed. "
-        "If they opened Make my meals healthier and a usual meal is listed, and the ask is that meal, improve that usual meal now. "
+        "Do not choose a meal for them because a usual meal is listed. "
+        "If they named breakfast, lunch, or dinner and that usual meal is listed, use it as the meal they already eat. Do not ask what they usually eat for that slot when it is listed. "
+        "If they opened Make my meals healthier without naming a dish or meal slot, ask what they would like to make healthier. Do not improve a saved usual meal yet. "
         "If they asked to improve their overall diet, use known meals, snacks, fruit, nuts, seeds, and beverages; do not treat that as a single-meal plate. "
         "If they explicitly share a usual snack, fruit, beverage, or nut/seed habit, store it in recurring_constraints as usual_snack, usual_fruit, usual_beverage, or usual_nuts_seeds. Do not infer these. Do not ask onboarding questions to fill them. "
         "Do not mention memory, a profile, or that something was saved or forgotten.\n"
@@ -2269,7 +2270,7 @@ def web_chat_dynamic_system(entry, context, has_photo=False, memory=None, latest
         + "Do not treat an unconfirmed ingredient as already available.\n"
         + "Put chips only when they meaningfully help the user respond, for one optional Inform action chip on a broader nutritional answer, or for Make it a complete meal on a Level 1 card.\n"
         + "When chips are present, text is a short contextual question, the Level 1 card intro, or an Inform answer with one optional action chip. An Inform action chip does not require a clarifying question. Do not list, restate, paraphrase, number, or join chip labels in text.\n"
-        + "Leave chips empty for open questions, including what they usually eat and what ingredients they have.\n"
+        + "Leave chips empty for open questions, including what they would like to make healthier, what they usually eat, and what ingredients they have.\n"
         + "If the latest user message includes a photo, look at the actual image.\n"
         + "Name an ingredient only when it is confidently visible. Uncertain items are not confirmed.\n"
         + "Do not invent food, and do not treat oil, salt, spices, onion, tomato, ginger, garlic, or chilli as visible unless the photo clearly shows them.\n"

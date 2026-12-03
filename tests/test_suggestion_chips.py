@@ -25,6 +25,37 @@ class SuggestionChipPromptTests(unittest.TestCase):
         prompt = web_chat_system("Make my meals healthier", "None yet.")
         self.assertIn("Entry mode: Make my meals healthier", prompt)
         self.assertIn("Do not list, restate, paraphrase, number, or join chip labels in text.", prompt)
+        self.assertIn('ask exactly: “What would you like to make healthier?”', web_behavior_text())
+        self.assertIn("Do not put Breakfast, Lunch, or Dinner in chips", web_behavior_text())
+        self.assertIn("If they have not named a dish or meal, ask what they would like to make healthier", prompt)
+
+
+class ImproveJourneyOpenerPromptTests(unittest.TestCase):
+    def test_behavior_asks_open_ended_healthier_question(self):
+        text = web_behavior_text()
+        self.assertIn("What would you like to make healthier?", text)
+        self.assertIn("Do not put Breakfast, Lunch, or Dinner in chips", text)
+        self.assertIn("Do not choose a saved usual meal for them", text)
+        self.assertIn("If they named a dish, recommend one small improvement", text)
+        self.assertIn("If they named breakfast, lunch, or dinner, use the usual meal saved for that slot", text)
+        self.assertIn("If that usual meal is not known, ask what they usually eat for it", text)
+        self.assertIn("If they already named the dish or meal and enough is known, do not ask again", text)
+        self.assertIn("A named dish, or a named meal slot with a saved usual meal, is enough", text)
+        self.assertIn("Do not ask what they usually put in it first", text)
+        self.assertNotIn("What do you usually eat for breakfast, lunch, or dinner?", text)
+        self.assertIn("Which meal are you deciding on?", text)
+
+    def test_runtime_memory_does_not_auto_select_a_meal(self):
+        prompt = web_chat_system(
+            "Make my meals healthier",
+            "None yet.",
+            memory={"usual_breakfast": "poha", "usual_lunch": "rajma chawal"},
+        )
+        self.assertIn("Do not choose a meal for them because a usual meal is listed", prompt)
+        self.assertIn("If they opened Make my meals healthier without naming a dish or meal slot, ask what they would like to make healthier", prompt)
+        self.assertIn("Do not improve a saved usual meal yet", prompt)
+        self.assertIn("If they named breakfast, lunch, or dinner and that usual meal is listed, use it as the meal they already eat", prompt)
+        self.assertNotIn("Use a listed usual meal as the meal they already eat", prompt)
 
 
 class IntentRecognitionPromptTests(unittest.TestCase):
