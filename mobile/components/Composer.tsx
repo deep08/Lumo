@@ -126,6 +126,10 @@ function ComposerGlass() {
 }
 
 function MenuGlass() {
+  const clip =
+    Platform.OS === "web"
+      ? ({ clipPath: `inset(0 round ${radius.sm}px)` } as ViewStyle)
+      : null;
   return (
     <>
       {Platform.OS === "ios" ? (
@@ -139,7 +143,7 @@ function MenuGlass() {
       <View
         pointerEvents="none"
         ref={bindMenuGlass}
-        style={[styles.menuGlassFill, webGlassStyle(MENU_GLASS_BLUR_INTENSITY, webGlassColors.menu)]}
+        style={[styles.menuGlassFill, clip, webGlassStyle(MENU_GLASS_BLUR_INTENSITY, webGlassColors.menu)]}
       />
     </>
   );
@@ -203,6 +207,7 @@ export default function Composer({
       show.remove();
       hide.remove();
       viewport?.removeEventListener("resize", syncWebKeyboard);
+      webFileInputRef.current?.remove();
     };
   }, []);
 
@@ -346,6 +351,8 @@ export default function Composer({
     Keyboard.dismiss();
   }
 
+  const webFileInputRef = useRef<HTMLInputElement | null>(null);
+
   function pickAfterClose(picker: () => Promise<void>) {
     closeMenu();
     setTimeout(() => {
@@ -357,12 +364,7 @@ export default function Composer({
     Alert.alert(IMAGE_LIMIT_MESSAGE);
   }
 
-  async function applyPickerResult(
-    result: ImagePicker.ImagePickerResult,
-    source: "camera" | "library",
-  ) {
-    if (result.canceled) return;
-    const picked = (result.assets ?? []).map((asset) => asset.uri).filter(Boolean);
+  function attachPickedUris(picked: string[], source: "camera" | "library") {
     if (!picked.length) return;
     const room = MAX_CHAT_IMAGES - imageCountRef.current;
     if (room <= 0) {
@@ -377,6 +379,63 @@ export default function Composer({
       return [...current, ...accepted.slice(0, space)];
     });
     track("photo_attached", { source, accepted_count: accepted.length });
+  }
+
+  async function applyPickerResult(
+    result: ImagePicker.ImagePickerResult,
+    source: "camera" | "library",
+  ) {
+    if (result.canceled) return;
+    const picked = (result.assets ?? []).map((asset) => asset.uri).filter(Boolean);
+    attachPickedUris(picked, source);
+  }
+
+  function openWebPicker(source: "camera" | "library") {
+    if (imageCountRef.current >= MAX_CHAT_IMAGES) {
+      closeMenu();
+      showImageLimit();
+      return;
+    }
+    if (typeof document === "undefined") {
+      closeMenu();
+      return;
+    }
+    webFileInputRef.current?.remove();
+    const input = document.createElement("input");
+    input.type = "file";
+    input.accept = "image/*";
+    if (source === "camera") {
+      input.setAttribute("capture", "environment");
+    } else if (MAX_CHAT_IMAGES - imageCountRef.current > 1) {
+      input.multiple = true;
+    }
+    input.style.position = "fixed";
+    input.style.top = "-9999px";
+    input.style.left = "-9999px";
+    input.style.opacity = "0";
+    const cleanup = () => {
+      input.remove();
+      if (webFileInputRef.current === input) webFileInputRef.current = null;
+    };
+    input.addEventListener("change", () => {
+      const files = Array.from(input.files ?? []);
+      const uris = files.map((file) => URL.createObjectURL(file));
+      cleanup();
+      attachPickedUris(uris, source);
+    });
+    input.addEventListener("cancel", cleanup);
+    document.body.appendChild(input);
+    webFileInputRef.current = input;
+    input.click();
+    closeMenu();
+  }
+
+  function handleMenuPick(source: "camera" | "library") {
+    if (Platform.OS === "web") {
+      openWebPicker(source);
+      return;
+    }
+    pickAfterClose(source === "camera" ? openCamera : openLibrary);
   }
 
   async function openCamera() {
@@ -543,7 +602,7 @@ export default function Composer({
               <MenuGlass />
               <Pressable
                 accessibilityLabel="Take a photo"
-                onPress={() => pickAfterClose(openCamera)}
+                onPress={() => handleMenuPick("camera")}
                 style={({ pressed }) => [styles.menuItem, pressed && styles.menuItemPressed]}
               >
                 <CameraIcon />
@@ -551,7 +610,7 @@ export default function Composer({
               </Pressable>
               <Pressable
                 accessibilityLabel="Choose from gallery"
-                onPress={() => pickAfterClose(openLibrary)}
+                onPress={() => handleMenuPick("library")}
                 style={({ pressed }) => [styles.menuItem, pressed && styles.menuItemPressed]}
               >
                 <GalleryIcon />
@@ -654,6 +713,7 @@ const styles = StyleSheet.create({
   barContent: {
     width: "100%",
     paddingHorizontal: space[16],
+    zIndex: 2,
     pointerEvents: "box-none",
   },
   barGlass: {
@@ -928,6 +988,7 @@ const styles = StyleSheet.create({
     zIndex: 3,
     width: 176,
     marginBottom: 6,
+    borderRadius: radius.sm,
     shadowColor: "#000",
     shadowOffset: { width: 0, height: 4 },
     shadowOpacity: 0.04,

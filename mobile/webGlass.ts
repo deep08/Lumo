@@ -7,7 +7,7 @@ export const WEB_GLASS_FALLBACK = "rgba(255, 255, 255, 0.96)";
 export const webGlassColors = {
   composer: "rgba(255, 255, 255, 0.9)",
   header: "rgba(255, 255, 255, 0.86)",
-  menu: "rgba(255, 255, 255, 0.94)",
+  menu: "rgba(255, 255, 255, 0.78)",
   headerButton: "rgba(255, 255, 255, 0.78)",
 } as const;
 
