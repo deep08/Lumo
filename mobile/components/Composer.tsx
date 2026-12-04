@@ -55,11 +55,20 @@ function clampedTextHeight(height: number) {
   return Math.min(Math.max(Math.ceil(height), LINE_HEIGHT), MAX_TEXT_HEIGHT);
 }
 
-function bindBarBackdrop(node: unknown, filter: string) {
+function bindBarBackdrop(node: unknown) {
   if (Platform.OS !== "web" || !node || !supportsBackdropBlur()) return;
+  const filter = `blur(${BAR_BLUR_INTENSITY}px)`;
   const element = node as HTMLElement;
   element.style.backdropFilter = filter;
   element.style.setProperty("-webkit-backdrop-filter", filter);
+}
+
+function bindComposerGlass(node: unknown) {
+  bindWebGlass(node, GLASS_BLUR_INTENSITY);
+}
+
+function bindMenuGlass(node: unknown) {
+  bindWebGlass(node, MENU_GLASS_BLUR_INTENSITY);
 }
 
 function BarGlass() {
@@ -80,7 +89,7 @@ function BarGlass() {
       {barFilter && supportsBackdropBlur() ? (
         <View
           pointerEvents="none"
-          ref={(node) => bindBarBackdrop(node, barFilter)}
+          ref={bindBarBackdrop}
           style={[
             styles.barGlass,
             { backgroundColor: "rgba(255,255,255,0)", backdropFilter: barFilter } as ViewStyle,
@@ -109,7 +118,7 @@ function ComposerGlass() {
       ) : null}
       <View
         pointerEvents="none"
-        ref={(node) => bindWebGlass(node, GLASS_BLUR_INTENSITY)}
+        ref={bindComposerGlass}
         style={[styles.glassFill, clip, webGlassStyle(GLASS_BLUR_INTENSITY, webGlassColors.composer)]}
       />
     </>
@@ -129,7 +138,7 @@ function MenuGlass() {
       ) : null}
       <View
         pointerEvents="none"
-        ref={(node) => bindWebGlass(node, MENU_GLASS_BLUR_INTENSITY)}
+        ref={bindMenuGlass}
         style={[styles.menuGlassFill, webGlassStyle(MENU_GLASS_BLUR_INTENSITY, webGlassColors.menu)]}
       />
     </>
@@ -408,6 +417,8 @@ export default function Composer({
     }
   }
 
+  const webStableLayout = Platform.OS === "web" && !hasImages;
+
   const addButton = (
     <Pressable
       accessibilityLabel="Add"
@@ -415,6 +426,7 @@ export default function Composer({
       style={({ pressed }) => [
         styles.add,
         stacked && styles.addExpanded,
+        webStableLayout && (stacked ? styles.webAddStacked : styles.webAddSingle),
         pressed && styles.addPressed,
       ]}
     >
@@ -454,7 +466,12 @@ export default function Composer({
       accessibilityLabel="Send message"
       disabled={!canSend}
       onPress={handleSubmit}
-      style={[styles.send, stacked && styles.sendExpanded, !canSend && styles.sendDisabled]}
+      style={[
+        styles.send,
+        stacked && styles.sendExpanded,
+        webStableLayout && (stacked ? styles.webSendStacked : styles.webSendSingle),
+        !canSend && styles.sendDisabled,
+      ]}
     >
       <SendIcon disabled={!canSend} />
     </Pressable>
@@ -468,6 +485,7 @@ export default function Composer({
       style={[
         styles.field,
         stacked && styles.fieldExpanded,
+        webStableLayout && (stacked ? styles.webFieldStacked : styles.webFieldSingle),
         contentPad && styles.contentPad,
         contentPad ? { maxHeight: MAX_CONTENT_HEIGHT } : null,
         { height: contentPad ? fieldHeight + CONTENT_PAD_Y * 2 : fieldHeight },
@@ -481,7 +499,7 @@ export default function Composer({
         onChangeText={onChange}
         onFocus={handleInputFocus}
         onSubmitEditing={handleSubmit}
-        onContentSizeChange={handleContentSizeChange}
+        onContentSizeChange={webStableLayout ? undefined : handleContentSizeChange}
         placeholder={placeholder}
         placeholderTextColor={colors.contentTertiary}
         accessibilityLabel={placeholder}
@@ -571,39 +589,49 @@ export default function Composer({
             ref={composerRef}
             style={[
               styles.composer,
-              stacked && styles.composerExpanded,
+              webStableLayout ? styles.webComposerStable : stacked && styles.composerExpanded,
               hasImages && styles.composerWithImage,
             ]}
             {...(Platform.OS === "web" ? { onMouseDown: handleWebComposerMouseDown } : null)}
           >
             <ComposerGlass />
-            {stacked ? null : addButton}
-            {hasImages ? (
-              <View style={styles.contentFrame}>
-                <ScrollView
-                  ref={contentScrollRef}
-                  style={styles.combinedScroll}
-                  keyboardShouldPersistTaps="handled"
-                  nestedScrollEnabled
-                  showsVerticalScrollIndicator={false}
-                  onContentSizeChange={() => {
-                    contentScrollRef.current?.scrollToEnd({ animated: false });
-                  }}
-                >
-                  {imagePreview}
-                  {field}
-                </ScrollView>
-              </View>
-            ) : (
-              field
-            )}
-            {stacked ? (
-              <View style={styles.actionRow}>
+            {webStableLayout ? (
+              <>
+                {field}
                 {addButton}
                 {sendButton}
-              </View>
+              </>
             ) : (
-              sendButton
+              <>
+                {stacked ? null : addButton}
+                {hasImages ? (
+                  <View style={styles.contentFrame}>
+                    <ScrollView
+                      ref={contentScrollRef}
+                      style={styles.combinedScroll}
+                      keyboardShouldPersistTaps="handled"
+                      nestedScrollEnabled
+                      showsVerticalScrollIndicator={false}
+                      onContentSizeChange={() => {
+                        contentScrollRef.current?.scrollToEnd({ animated: false });
+                      }}
+                    >
+                      {imagePreview}
+                      {field}
+                    </ScrollView>
+                  </View>
+                ) : (
+                  field
+                )}
+                {stacked ? (
+                  <View style={styles.actionRow}>
+                    {addButton}
+                    {sendButton}
+                  </View>
+                ) : (
+                  sendButton
+                )}
+              </>
             )}
           </View>
         </View>
@@ -757,6 +785,33 @@ const styles = StyleSheet.create({
     flexDirection: "column",
     alignItems: "stretch",
   },
+  webComposerStable: {
+    flexDirection: "row",
+    flexWrap: "wrap",
+    alignItems: "center",
+  },
+  webFieldSingle: {
+    order: 2,
+  } as ViewStyle,
+  webFieldStacked: {
+    order: 1,
+    flexBasis: "100%",
+  } as ViewStyle,
+  webAddSingle: {
+    order: 1,
+  } as ViewStyle,
+  webAddStacked: {
+    order: 2,
+    marginRight: "auto",
+    marginVertical: 2,
+  } as ViewStyle,
+  webSendSingle: {
+    order: 3,
+  } as ViewStyle,
+  webSendStacked: {
+    order: 3,
+    marginVertical: 2,
+  } as ViewStyle,
   composerWithImage: {
     overflow: "visible",
   },

@@ -113,8 +113,8 @@ export default function ConversationScreen({
     threadRef.current?.scrollToEnd({ animated: true });
   }, [messages, phase]);
 
-  function keepLatestMessageVisible() {
-    threadRef.current?.scrollToEnd({ animated: true });
+  function keepLatestMessageVisible(animated = true) {
+    threadRef.current?.scrollToEnd({ animated });
   }
 
   function handleHeaderLayout(event: LayoutChangeEvent) {
@@ -124,8 +124,11 @@ export default function ConversationScreen({
 
   function handleComposerLayout(event: LayoutChangeEvent) {
     const height = event.nativeEvent.layout.height;
-    setComposerHeight((current) => (Math.abs(current - height) > 0.5 ? height : current));
-    keepLatestMessageVisible();
+    setComposerHeight((current) => {
+      if (Math.abs(current - height) <= 0.5) return current;
+      keepLatestMessageVisible(Platform.OS !== "web");
+      return height;
+    });
   }
 
   return (
