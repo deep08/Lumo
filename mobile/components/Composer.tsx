@@ -21,6 +21,7 @@ import { colors, fonts, radius, space } from "../theme";
 import { webContentColumn } from "../webContent";
 import { bindWebGlass, supportsBackdropBlur, webGlassColors, webGlassStyle } from "../webGlass";
 import { track } from "../conversation/analytics";
+import { prepareWebImageFile } from "../conversation/api";
 import { MAX_CHAT_IMAGES } from "../types";
 import { AddIcon, CameraIcon, GalleryIcon, SendIcon } from "./Icons";
 
@@ -181,6 +182,7 @@ export default function Composer({
   const bottomInset = reserveBottomSafeArea && !keyboardVisible ? insets.bottom : 0;
 
   useEffect(() => {
+    mountedRef.current = true;
     const show = Keyboard.addListener(
       Platform.OS === "ios" ? "keyboardWillShow" : "keyboardDidShow",
       () => {
@@ -204,6 +206,7 @@ export default function Composer({
     }
     viewport?.addEventListener("resize", syncWebKeyboard);
     return () => {
+      mountedRef.current = false;
       show.remove();
       hide.remove();
       viewport?.removeEventListener("resize", syncWebKeyboard);
@@ -352,6 +355,7 @@ export default function Composer({
   }
 
   const webFileInputRef = useRef<HTMLInputElement | null>(null);
+  const mountedRef = useRef(true);
 
   function pickAfterClose(picker: () => Promise<void>) {
     closeMenu();
@@ -419,9 +423,31 @@ export default function Composer({
     };
     input.addEventListener("change", () => {
       const files = Array.from(input.files ?? []);
-      const uris = files.map((file) => URL.createObjectURL(file));
       cleanup();
-      attachPickedUris(uris, source);
+      void (async () => {
+        if (!files.length) return;
+        const room = MAX_CHAT_IMAGES - imageCountRef.current;
+        if (room <= 0) {
+          showImageLimit();
+          return;
+        }
+        const selected = files.slice(0, room);
+        const overflow = files.length > room;
+        const prepared: string[] = [];
+        for (const file of selected) {
+          const uri = await prepareWebImageFile(file);
+          if (uri) prepared.push(uri);
+          await new Promise((resolve) => setTimeout(resolve, 0));
+        }
+        if (!mountedRef.current) {
+          for (const uri of prepared) {
+            if (uri.startsWith("blob:")) URL.revokeObjectURL(uri);
+          }
+          return;
+        }
+        if (overflow) showImageLimit();
+        if (prepared.length) attachPickedUris(prepared, source);
+      })();
     });
     input.addEventListener("cancel", cleanup);
     document.body.appendChild(input);
@@ -509,7 +535,12 @@ export default function Composer({
             <Pressable
               accessibilityLabel="Remove photo"
               hitSlop={8}
-              onPress={() => setImageUris((current) => current.filter((_, item) => item !== index))}
+              onPress={() => {
+                if (Platform.OS === "web" && uri.startsWith("blob:")) {
+                  URL.revokeObjectURL(uri);
+                }
+                setImageUris((current) => current.filter((_, item) => item !== index));
+              }}
               style={styles.remove}
             >
               <Text style={styles.removeMark}>×</Text>

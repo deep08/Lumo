@@ -1,3 +1,4 @@
+import { Platform } from "react-native";
 import { ChatMessage, EntryMode, MAX_CHAT_IMAGES, MealCard, MealRecipe, messageImageUris } from "../types";
 import { analyticsRequestHeaders } from "./analytics";
 import { apiBaseUrl } from "./apiBase";
@@ -32,6 +33,9 @@ function diagnose(stage: string, error: unknown) {
 
 const VISION_MEDIA_TYPES = new Set(["image/jpeg", "image/png", "image/gif", "image/webp"]);
 const MAX_LOCAL_IMAGE_BYTES = 8 * 1024 * 1024;
+const WEB_MAX_IMAGE_EDGE = 1568;
+const WEB_TARGET_IMAGE_BYTES = 1.5 * 1024 * 1024;
+const WEB_JPEG_QUALITIES = [0.75, 0.6, 0.45];
 
 type PayloadImage = {
   media_type: string;
@@ -75,12 +79,110 @@ function mediaTypeFromBytes(bytes: Uint8Array, headerType: string | null) {
   return VISION_MEDIA_TYPES.has(fallback) ? fallback : null;
 }
 
+function loadWebImage(uri: string): Promise<HTMLImageElement> {
+  return new Promise((resolve, reject) => {
+    const image = new Image();
+    image.onload = () => resolve(image);
+    image.onerror = () => reject(new Error("image read failed"));
+    image.src = uri;
+  });
+}
+
+function canvasToJpegBlob(canvas: HTMLCanvasElement, quality: number): Promise<Blob | null> {
+  return new Promise((resolve) => {
+    canvas.toBlob((blob) => resolve(blob), "image/jpeg", quality);
+  });
+}
+
+export async function compressWebImageUri(uri: string): Promise<Blob | null> {
+  if (Platform.OS !== "web" || typeof document === "undefined" || typeof Image === "undefined") {
+    return null;
+  }
+  let image: HTMLImageElement | null = null;
+  try {
+    image = await loadWebImage(uri);
+  } catch {
+    return null;
+  }
+  const width = image.naturalWidth || image.width;
+  const height = image.naturalHeight || image.height;
+  if (!width || !height) {
+    image.src = "";
+    return null;
+  }
+
+  const longest = Math.max(width, height);
+  const scale = longest > WEB_MAX_IMAGE_EDGE ? WEB_MAX_IMAGE_EDGE / longest : 1;
+  const targetWidth = Math.max(1, Math.round(width * scale));
+  const targetHeight = Math.max(1, Math.round(height * scale));
+
+  const canvas = document.createElement("canvas");
+  canvas.width = targetWidth;
+  canvas.height = targetHeight;
+  const ctx = canvas.getContext("2d");
+  if (!ctx) {
+    image.src = "";
+    canvas.width = 0;
+    canvas.height = 0;
+    return null;
+  }
+  try {
+    ctx.fillStyle = "#ffffff";
+    ctx.fillRect(0, 0, targetWidth, targetHeight);
+    ctx.drawImage(image, 0, 0, targetWidth, targetHeight);
+    image.src = "";
+    image = null;
+
+    let result: Blob | null = null;
+    for (const quality of WEB_JPEG_QUALITIES) {
+      const blob = await canvasToJpegBlob(canvas, quality);
+      if (!blob || !blob.size) continue;
+      result = blob;
+      if (blob.size <= WEB_TARGET_IMAGE_BYTES) break;
+    }
+    if (!result || !result.size || result.size > MAX_LOCAL_IMAGE_BYTES) return null;
+    return result;
+  } finally {
+    if (image) image.src = "";
+    canvas.width = 0;
+    canvas.height = 0;
+  }
+}
+
+export async function prepareWebImageFile(file: File): Promise<string | null> {
+  const rawUrl = URL.createObjectURL(file);
+  try {
+    const compressed = await compressWebImageUri(rawUrl);
+    if (compressed) {
+      return URL.createObjectURL(compressed);
+    }
+    if (file.size > 0 && file.size <= WEB_TARGET_IMAGE_BYTES) {
+      return URL.createObjectURL(file);
+    }
+    return null;
+  } finally {
+    URL.revokeObjectURL(rawUrl);
+  }
+}
+
 async function encodeImage(uri: string): Promise<PayloadImage> {
   const response = await fetch(uri);
   if (!response.ok) throw new Error("image read failed");
   const bytes = new Uint8Array(await response.arrayBuffer());
-  if (!bytes.length || bytes.byteLength > MAX_LOCAL_IMAGE_BYTES) throw new Error("image too large");
   const mediaType = mediaTypeFromBytes(bytes, response.headers.get("content-type"));
+  if (Platform.OS === "web") {
+    if (mediaType === "image/jpeg" && bytes.byteLength > 0 && bytes.byteLength <= WEB_TARGET_IMAGE_BYTES) {
+      return { media_type: "image/jpeg", data: bytesToBase64(bytes) };
+    }
+    const compressed = await compressWebImageUri(uri);
+    if (compressed) {
+      const compressedBytes = new Uint8Array(await compressed.arrayBuffer());
+      if (compressedBytes.length > 0 && compressedBytes.byteLength <= MAX_LOCAL_IMAGE_BYTES) {
+        return { media_type: "image/jpeg", data: bytesToBase64(compressedBytes) };
+      }
+    }
+  }
+  if (!bytes.length || bytes.byteLength > MAX_LOCAL_IMAGE_BYTES) throw new Error("image too large");
   if (!mediaType) throw new Error("unsupported image");
   return { media_type: mediaType, data: bytesToBase64(bytes) };
 }
@@ -145,7 +247,6 @@ export async function requestReply({
     const item: {
       role: "user" | "assistant";
       content: string;
-      image?: PayloadImage;
       images?: PayloadImage[];
     } = {
       role: message.role,
@@ -156,7 +257,6 @@ export async function requestReply({
       for (const uri of messageImageUris(message).slice(0, MAX_CHAT_IMAGES)) {
         encoded.push(await encodeImage(uri));
       }
-      if (encoded.length === 1) item.image = encoded[0];
       if (encoded.length) item.images = encoded;
     }
     payload.push(item);
